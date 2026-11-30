@@ -23,25 +23,27 @@ class LocationHelper(private val context: Context) {
     @SuppressLint("MissingPermission")
     suspend fun detectStateFromGps(): DetectedLocation? = withContext(Dispatchers.IO) {
         val client = LocationServices.getFusedLocationProviderClient(context)
-        val location = suspendCancellableCoroutine { cont ->
+        val location = suspendCancellableCoroutine<android.location.Location?> { cont ->
             val cts = CancellationTokenSource()
             cont.invokeOnCancellation { cts.cancel() }
             client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
-                .addOnSuccessListener { loc -> cont.resume(loc) }
-                .addOnFailureListener { cont.resume(null) }
+                .addOnSuccessListener { loc -> if (cont.isActive) cont.resume(loc) }
+                .addOnFailureListener { if (cont.isActive) cont.resume(null) }
         } ?: return@withContext null
 
         val geocoder = Geocoder(context, Locale.getDefault())
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                suspendCancellableCoroutine { cont ->
+                suspendCancellableCoroutine<DetectedLocation?> { cont ->
                     geocoder.getFromLocation(location.latitude, location.longitude, 1) { list ->
                         val addr = list.firstOrNull()
                         val state = addr?.adminArea?.trim().orEmpty()
-                        if (state.isNotEmpty()) {
-                            cont.resume(DetectedLocation(state = state, postalCode = addr?.postalCode))
-                        } else {
-                            cont.resume(null)
+                        if (cont.isActive) {
+                            if (state.isNotEmpty()) {
+                                cont.resume(DetectedLocation(state = state, postalCode = addr?.postalCode))
+                            } else {
+                                cont.resume(null)
+                            }
                         }
                     }
                 }
