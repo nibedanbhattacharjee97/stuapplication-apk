@@ -18,11 +18,18 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Configure your production HTTPS API endpoint here (no trailing slash)
+        // Configure your public HTTPS backend URL here (e.g. Cloud Run deployed URL)
         buildConfigField(
             "String",
             "API_BASE_URL",
             "\"https://ais-dev-ua7ueorpunglzsx5xdvndl-760801726763.asia-southeast1.run.app/\""
+        )
+
+        // Optional: Direct Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec)
+        buildConfigField(
+            "String",
+            "GOOGLE_SHEETS_WEBHOOK_URL",
+            "\"\""
         )
     }
 

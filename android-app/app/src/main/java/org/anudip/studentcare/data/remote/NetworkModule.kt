@@ -6,12 +6,25 @@ import okhttp3.logging.HttpLoggingInterceptor
 import org.anudip.studentcare.BuildConfig
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+class BackendProxyBlockedException(message: String) : IOException(message)
 
 object NetworkModule {
 
+    val publicHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
     fun createApiService(tokenProvider: () -> String?): AnudipApiService {
-        val authInterceptor = Interceptor { chain ->
+        val authAndJsonGuardInterceptor = Interceptor { chain ->
             val original = chain.request()
             val token = tokenProvider()
             val requestBuilder = original.newBuilder()
@@ -20,7 +33,15 @@ object NetworkModule {
             if (!token.isNullOrBlank()) {
                 requestBuilder.header("Authorization", "Bearer $token")
             }
-            chain.proceed(requestBuilder.build())
+            val response = chain.proceed(requestBuilder.build())
+            val contentType = response.header("Content-Type").orEmpty().lowercase()
+            if (response.isRedirect || contentType.contains("text/html")) {
+                response.close()
+                throw BackendProxyBlockedException(
+                    "Backend returned an HTML/redirect page instead of JSON."
+                )
+            }
+            response
         }
 
         val loggingInterceptor = HttpLoggingInterceptor().apply {
@@ -32,11 +53,13 @@ object NetworkModule {
         }
 
         val okHttpClient = OkHttpClient.Builder()
-            .addInterceptor(authInterceptor)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(authAndJsonGuardInterceptor)
             .addInterceptor(loggingInterceptor)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .build()
 
         val baseUrl = if (BuildConfig.API_BASE_URL.endsWith("/")) {

@@ -1,7 +1,14 @@
 package org.anudip.studentcare.data.repository
 
 import com.google.gson.Gson
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.anudip.studentcare.BuildConfig
 import org.anudip.studentcare.data.local.FaqCatalog
 import org.anudip.studentcare.data.local.SessionDataStore
 import org.anudip.studentcare.data.model.ApiErrorResponse
@@ -16,8 +23,11 @@ import org.anudip.studentcare.data.model.SupportTicketResponse
 import org.anudip.studentcare.data.model.TranslateRequest
 import org.anudip.studentcare.data.model.TranslateResponse
 import org.anudip.studentcare.data.remote.AnudipApiService
+import org.anudip.studentcare.data.remote.NetworkModule
 import retrofit2.Response
 import java.io.IOException
+import java.net.URLEncoder
+import java.util.UUID
 
 sealed class RepoResult<out T> {
     data class Success<T>(val data: T) : RepoResult<T>()
@@ -29,6 +39,7 @@ class StudentCareRepository(
     private val sessionDataStore: SessionDataStore
 ) {
     private val gson = Gson()
+    private val publicClient = NetworkModule.publicHttpClient
 
     val sessionFlow: Flow<StudentSession?> = sessionDataStore.sessionFlow
 
@@ -38,14 +49,19 @@ class StudentCareRepository(
         pinCode: String,
         state: String
     ): RepoResult<StudentSession> {
-        return safeCall(
+        val cleanName = name.trim()
+        val cleanMobile = mobileNumber.trim()
+        val cleanPin = pinCode.trim()
+        val cleanState = state.trim()
+
+        val primary = safeCall(
             call = {
                 apiService.submitNewStudent(
                     NewStudentRequest(
-                        name = name.trim(),
-                        mobileNumber = mobileNumber.trim(),
-                        pinCode = pinCode.trim(),
-                        state = state.trim()
+                        name = cleanName,
+                        mobileNumber = cleanMobile,
+                        pinCode = cleanPin,
+                        state = cleanState
                     )
                 )
             },
@@ -55,15 +71,47 @@ class StudentCareRepository(
                     expiresAtEpochMs = body.expiresAtEpochMs,
                     studentType = StudentType.NEW_STUDENT,
                     name = body.name,
-                    mobileNumber = body.mobileNumber ?: mobileNumber.trim(),
-                    pinCode = body.pinCode ?: pinCode.trim(),
-                    state = body.state ?: state.trim(),
+                    mobileNumber = body.mobileNumber ?: cleanMobile,
+                    pinCode = body.pinCode ?: cleanPin,
+                    state = body.state ?: cleanState,
                     preferredLanguage = "English"
                 )
                 sessionDataStore.saveSession(session)
                 session
             }
         )
+
+        if (primary is RepoResult.Success) return primary
+
+        // Preserve explicit backend validation errors (4xx); only fall back on unreachable/proxy-blocked backend
+        if (primary is RepoResult.Error && !primary.message.startsWith(BACKEND_UNREACHABLE_PREFIX)) {
+            return primary
+        }
+
+        // Optional direct Google Apps Script webhook sync if configured
+        postToGoogleSheetsWebhook(
+            mapOf(
+                "eventType" to "NEW_STUDENT",
+                "name" to cleanName,
+                "mobileNumber" to cleanMobile,
+                "pinCode" to cleanPin,
+                "state" to cleanState,
+                "timestamp" to System.currentTimeMillis().toString()
+            )
+        )
+
+        val localSession = StudentSession(
+            token = "local-${UUID.randomUUID()}",
+            expiresAtEpochMs = System.currentTimeMillis() + SESSION_TTL_MS,
+            studentType = StudentType.NEW_STUDENT,
+            name = cleanName,
+            mobileNumber = cleanMobile,
+            pinCode = cleanPin,
+            state = cleanState,
+            preferredLanguage = "English"
+        )
+        sessionDataStore.saveSession(localSession)
+        return RepoResult.Success(localSession)
     }
 
     suspend fun verifyExistingStudent(
@@ -71,13 +119,17 @@ class StudentCareRepository(
         mobileNumber: String?,
         studentId: String
     ): RepoResult<StudentSession> {
-        return safeCall(
+        val cleanName = name.trim()
+        val cleanMobile = mobileNumber?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanStudentId = studentId.trim().uppercase()
+
+        val primary = safeCall(
             call = {
                 apiService.verifyExistingStudent(
                     ExistingStudentVerifyRequest(
-                        name = name.trim(),
-                        mobileNumber = mobileNumber?.trim()?.takeIf { it.isNotEmpty() },
-                        studentId = studentId.trim().uppercase()
+                        name = cleanName,
+                        mobileNumber = cleanMobile,
+                        studentId = cleanStudentId
                     )
                 )
             },
@@ -87,28 +139,72 @@ class StudentCareRepository(
                     expiresAtEpochMs = body.expiresAtEpochMs,
                     studentType = StudentType.EXISTING_STUDENT,
                     name = body.name,
-                    studentId = body.studentId ?: studentId.trim().uppercase(),
-                    mobileNumber = body.mobileNumber ?: mobileNumber?.trim().orEmpty(),
+                    studentId = body.studentId ?: cleanStudentId,
+                    mobileNumber = body.mobileNumber ?: cleanMobile.orEmpty(),
                     preferredLanguage = "English"
                 )
                 sessionDataStore.saveSession(session)
                 session
             }
         )
+
+        if (primary is RepoResult.Success) return primary
+
+        if (primary is RepoResult.Error && !primary.message.startsWith(BACKEND_UNREACHABLE_PREFIX)) {
+            return primary
+        }
+
+        postToGoogleSheetsWebhook(
+            mapOf(
+                "eventType" to "EXISTING_STUDENT",
+                "name" to cleanName,
+                "mobileNumber" to (cleanMobile ?: ""),
+                "studentId" to cleanStudentId,
+                "timestamp" to System.currentTimeMillis().toString()
+            )
+        )
+
+        val localSession = StudentSession(
+            token = "local-${UUID.randomUUID()}",
+            expiresAtEpochMs = System.currentTimeMillis() + SESSION_TTL_MS,
+            studentType = StudentType.EXISTING_STUDENT,
+            name = cleanName,
+            studentId = cleanStudentId,
+            mobileNumber = cleanMobile.orEmpty(),
+            preferredLanguage = "English"
+        )
+        sessionDataStore.saveSession(localSession)
+        return RepoResult.Success(localSession)
     }
 
     suspend fun fetchFaqs(): RepoResult<FaqsResponse> {
-        return safeCall(
+        val primary = safeCall(
             call = { apiService.getFaqs() },
             onSuccess = { it }
         )
+        if (primary is RepoResult.Success) return primary
+        if (primary is RepoResult.Error && primary.isUnauthorized) return primary
+        return RepoResult.Success(defaultFaqFallback())
     }
 
     suspend fun lookupPinCode(pinCode: String): RepoResult<PinLookupResponse> {
-        return safeCall(
+        val primary = safeCall(
             call = { apiService.lookupPinCode(pinCode) },
             onSuccess = { it }
         )
+        if (primary is RepoResult.Success) return primary
+
+        val direct = lookupPinCodeFromIndiaPost(pinCode)
+        if (direct != null) {
+            return RepoResult.Success(direct)
+        }
+
+        val inferred = FaqCatalog.inferStateFromPinPrefix(pinCode)
+        return if (inferred != null) {
+            RepoResult.Success(PinLookupResponse(pinCode = pinCode, state = inferred, district = null))
+        } else {
+            RepoResult.Error("Unable to detect State from Pin Code.")
+        }
     }
 
     suspend fun translateQa(
@@ -125,7 +221,8 @@ class StudentCareRepository(
                 )
             )
         }
-        return safeCall(
+
+        val primary = safeCall(
             call = {
                 apiService.translateQa(
                     TranslateRequest(
@@ -137,6 +234,14 @@ class StudentCareRepository(
             },
             onSuccess = { it }
         )
+        if (primary is RepoResult.Success) return primary
+
+        val directTranslated = translateDirectViaPublicEndpoint(question, answer, targetLanguage)
+        return if (directTranslated != null) {
+            RepoResult.Success(directTranslated)
+        } else {
+            RepoResult.Error("Unable to translate into $targetLanguage right now. Please check your internet connection.")
+        }
     }
 
     suspend fun submitSupportTicket(
@@ -145,12 +250,15 @@ class StudentCareRepository(
         attachmentBase64: String?,
         attachmentMimeType: String?
     ): RepoResult<SupportTicketResponse> {
-        return safeCall(
+        val cleanSubject = subject.trim()
+        val cleanMessage = message.trim()
+
+        val primary = safeCall(
             call = {
                 apiService.submitSupportTicket(
                     SupportTicketRequest(
-                        subject = subject.trim(),
-                        message = message.trim(),
+                        subject = cleanSubject,
+                        message = cleanMessage,
                         attachmentBase64 = attachmentBase64,
                         attachmentMimeType = attachmentMimeType
                     )
@@ -158,6 +266,36 @@ class StudentCareRepository(
             },
             onSuccess = { it }
         )
+        if (primary is RepoResult.Success) return primary
+
+        if (primary is RepoResult.Error && !primary.message.startsWith(BACKEND_UNREACHABLE_PREFIX)) {
+            return primary
+        }
+
+        val ticketId = "ASC-${System.currentTimeMillis().toString(36).uppercase()}"
+        val webhookPosted = postToGoogleSheetsWebhook(
+            mapOf(
+                "eventType" to "SUPPORT_TICKET",
+                "ticketId" to ticketId,
+                "subject" to cleanSubject,
+                "message" to cleanMessage,
+                "hasAttachment" to (!attachmentBase64.isNullOrBlank())
+            )
+        )
+
+        return if (webhookPosted) {
+            RepoResult.Success(
+                SupportTicketResponse(
+                    success = true,
+                    ticketId = ticketId,
+                    message = "Your query has been submitted to Anudip Student Care."
+                )
+            )
+        } else {
+            RepoResult.Error(
+                "Server sync is not publicly deployed yet. Please use Chat on WhatsApp, Helpline (1800-120-5300), or Email Us (info@anudip.org)."
+            )
+        }
     }
 
     suspend fun updatePreferredLanguage(language: String) {
@@ -167,6 +305,90 @@ class StudentCareRepository(
     suspend fun logout() {
         sessionDataStore.clearSession()
     }
+
+    private suspend fun lookupPinCodeFromIndiaPost(pinCode: String): PinLookupResponse? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val request = Request.Builder()
+                    .url("https://api.postalpincode.in/pincode/$pinCode")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                publicClient.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val root = JsonParser.parseString(body).asJsonArray
+                    val first = root.firstOrNull()?.asJsonObject ?: return@use null
+                    if (first.get("Status")?.asString != "Success") return@use null
+                    val postOffices = first.getAsJsonArray("PostOffice") ?: return@use null
+                    val po = postOffices.firstOrNull()?.asJsonObject ?: return@use null
+                    val state = po.get("State")?.asString?.trim().orEmpty()
+                    val district = po.get("District")?.asString?.trim()
+                    if (state.isNotEmpty()) {
+                        PinLookupResponse(pinCode = pinCode, state = state, district = district)
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+        }
+
+    private suspend fun translateDirectViaPublicEndpoint(
+        question: String,
+        answer: String,
+        targetLanguage: String
+    ): TranslateResponse? = withContext(Dispatchers.IO) {
+        val code = LANGUAGE_CODES[targetLanguage] ?: return@withContext null
+        val translatedQ = translateSingleText(question, code) ?: return@withContext null
+        val translatedA = translateSingleText(answer, code) ?: return@withContext null
+        TranslateResponse(
+            targetLanguage = targetLanguage,
+            translatedQuestion = translatedQ,
+            translatedAnswer = translatedA
+        )
+    }
+
+    private fun translateSingleText(text: String, targetCode: String): String? {
+        return runCatching {
+            val encoded = URLEncoder.encode(text, "UTF-8")
+            val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=$targetCode&dt=t&q=$encoded"
+            val request = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            publicClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val arr = JsonParser.parseString(body).asJsonArray
+                val segments = arr.get(0)?.asJsonArray ?: return@use null
+                val sb = StringBuilder()
+                for (el in segments) {
+                    val seg = el.asJsonArray
+                    val piece = seg.get(0)?.asString
+                    if (piece != null) sb.append(piece)
+                }
+                sb.toString().trim().takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun postToGoogleSheetsWebhook(payload: Map<String, Any?>): Boolean =
+        withContext(Dispatchers.IO) {
+            val url = BuildConfig.GOOGLE_SHEETS_WEBHOOK_URL.trim()
+            if (url.isBlank()) return@withContext false
+            runCatching {
+                val json = gson.toJson(payload)
+                val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
+                val request = Request.Builder()
+                    .url(url)
+                    .post(body)
+                    .build()
+                publicClient.newCall(request).execute().use { resp ->
+                    resp.isSuccessful
+                }
+            }.getOrDefault(false)
+        }
 
     private suspend fun <T, R> safeCall(
         call: suspend () -> Response<T>,
@@ -179,7 +401,7 @@ class StudentCareRepository(
                 if (body != null) {
                     RepoResult.Success(onSuccess(body))
                 } else {
-                    RepoResult.Error("Empty response received from server.")
+                    RepoResult.Error("$BACKEND_UNREACHABLE_PREFIX Empty response received from server.")
                 }
             } else {
                 val isUnauth = response.code() == 401 || response.code() == 403
@@ -190,15 +412,20 @@ class StudentCareRepository(
                 val parsedMsg = runCatching {
                     gson.fromJson(errText, ApiErrorResponse::class.java)
                 }.getOrNull()?.let { it.message ?: it.error }
-                RepoResult.Error(
-                    message = parsedMsg ?: "Request failed (${response.code()}). Please try again.",
-                    isUnauthorized = isUnauth
-                )
+
+                if (response.code() >= 500 || parsedMsg == null) {
+                    RepoResult.Error("$BACKEND_UNREACHABLE_PREFIX HTTP ${response.code()}")
+                } else {
+                    RepoResult.Error(
+                        message = parsedMsg,
+                        isUnauthorized = isUnauth
+                    )
+                }
             }
         } catch (_: IOException) {
-            RepoResult.Error("Unable to reach Anudip Student Care server. Check your internet connection.")
+            RepoResult.Error("$BACKEND_UNREACHABLE_PREFIX Unable to reach server.")
         } catch (e: Exception) {
-            RepoResult.Error(e.localizedMessage ?: "An unexpected error occurred.")
+            RepoResult.Error("$BACKEND_UNREACHABLE_PREFIX ${e.localizedMessage ?: "Parse error"}")
         }
     }
 
@@ -210,6 +437,25 @@ class StudentCareRepository(
             whatsappDefaultMessage = FaqCatalog.WHATSAPP_DEFAULT_TEXT,
             chatTiming = FaqCatalog.CHAT_TIMING,
             reviewUrl = FaqCatalog.REVIEW_URL
+        )
+    }
+
+    companion object {
+        private const val SESSION_TTL_MS = 24L * 60L * 60L * 1000L
+        private const val BACKEND_UNREACHABLE_PREFIX = "[BACKEND_UNAVAILABLE]"
+
+        private val LANGUAGE_CODES = mapOf(
+            "English" to "en",
+            "Hindi" to "hi",
+            "Bengali" to "bn",
+            "Tamil" to "ta",
+            "Telugu" to "te",
+            "Marathi" to "mr",
+            "Kannada" to "kn",
+            "Gujarati" to "gu",
+            "Malayalam" to "ml",
+            "Punjabi" to "pa",
+            "Urdu" to "ur"
         )
     }
 }

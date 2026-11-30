@@ -216,12 +216,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
             }
             return
         }
-        if (!isConnected.value) {
-            _newStudentForm.update {
-                it.copy(errorMessage = "No internet connection. Please connect to submit.")
-            }
-            return
-        }
 
         viewModelScope.launch {
             _newStudentForm.update { it.copy(isSubmitting = true, errorMessage = null) }
@@ -281,12 +275,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         if (mobile.isNotEmpty() && !mobile.matches(Regex("^[6-9]\\d{9}$"))) {
             _existingStudentForm.update {
                 it.copy(errorMessage = "CMIS Register Mobile Number must be a valid 10-digit mobile number.")
-            }
-            return
-        }
-        if (!isConnected.value) {
-            _existingStudentForm.update {
-                it.copy(errorMessage = "No internet connection. Please connect to verify your Student ID.")
             }
             return
         }
@@ -386,16 +374,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
                     translatedAnswer = faq.answer,
                     isTranslating = false,
                     translationError = null
-                )
-            }
-            return
-        }
-
-        if (!isConnected.value) {
-            _dashboard.update {
-                it.copy(
-                    isTranslating = false,
-                    translationError = "Internet connection required to translate into $language."
                 )
             }
             return
