@@ -349,7 +349,7 @@ class StudentCareRepository(
     }
 
     private fun translateSingleText(text: String, targetCode: String): String? {
-        return runCatching {
+        val viaGoogle = runCatching {
             val encoded = URLEncoder.encode(text, "UTF-8")
             val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=$targetCode&dt=t&q=$encoded"
             val request = Request.Builder()
@@ -371,6 +371,49 @@ class StudentCareRepository(
                 sb.toString().trim().takeIf { it.isNotEmpty() }
             }
         }.getOrNull()
+        if (!viaGoogle.isNullOrBlank()) return viaGoogle
+
+        return translateViaMyMemory(text, targetCode)
+    }
+
+    private fun translateViaMyMemory(text: String, targetCode: String): String? {
+        val chunks = splitIntoChunks(text, 450)
+        val out = mutableListOf<String>()
+        for (chunk in chunks) {
+            val translated = runCatching {
+                val encoded = URLEncoder.encode(chunk, "UTF-8")
+                val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=en|$targetCode"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                publicClient.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val obj = JsonParser.parseString(body).asJsonObject
+                    val t = obj.getAsJsonObject("responseData")?.get("translatedText")?.asString?.trim()
+                    if (t.isNullOrBlank() || t.uppercase().contains("MYMEMORY WARNING")) null else t
+                }
+            }.getOrNull() ?: return null
+            out.add(translated)
+        }
+        return out.joinToString(" ").trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun splitIntoChunks(text: String, maxLen: Int): List<String> {
+        if (text.length <= maxLen) return listOf(text)
+        val chunks = mutableListOf<String>()
+        var remaining = text.trim()
+        while (remaining.length > maxLen) {
+            var splitAt = remaining.lastIndexOf(". ", maxLen)
+            if (splitAt < maxLen / 2) splitAt = remaining.lastIndexOf(' ', maxLen)
+            if (splitAt <= 0) splitAt = maxLen else if (remaining[splitAt] == '.') splitAt += 1
+            chunks.add(remaining.substring(0, splitAt).trim())
+            remaining = remaining.substring(splitAt).trim()
+        }
+        if (remaining.isNotEmpty()) chunks.add(remaining)
+        return chunks
     }
 
     private suspend fun postToGoogleSheetsWebhook(payload: Map<String, Any?>): Boolean =

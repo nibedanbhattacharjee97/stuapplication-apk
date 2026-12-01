@@ -278,6 +278,126 @@ function buildZipBuffer(rootDir: string, prefix = 'anudip-student-care-android')
 }
 
 const translationCache = new Map<string, { translatedQuestion: string; translatedAnswer: string }>();
+const modelCooldownUntil = new Map<string, number>();
+
+const LANGUAGE_CODES: Record<string, string> = {
+  English: 'en',
+  Hindi: 'hi',
+  Bengali: 'bn',
+  Tamil: 'ta',
+  Telugu: 'te',
+  Marathi: 'mr',
+  Kannada: 'kn',
+  Gujarati: 'gu',
+  Malayalam: 'ml',
+  Punjabi: 'pa',
+  Urdu: 'ur',
+};
+
+function splitIntoChunks(text: string, maxLen = 450): string[] {
+  if (text.length <= maxLen) return [text];
+  const chunks: string[] = [];
+  let remaining = text.trim();
+  while (remaining.length > maxLen) {
+    let splitAt = remaining.lastIndexOf('. ', maxLen);
+    if (splitAt < maxLen * 0.4) splitAt = remaining.lastIndexOf(' ', maxLen);
+    if (splitAt <= 0) splitAt = maxLen;
+    else if (remaining[splitAt] === '.') splitAt += 1;
+    chunks.push(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
+
+async function translateChunkViaMyMemory(chunk: string, targetCode: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en|${encodeURIComponent(targetCode)}`;
+    const resp = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      responseStatus?: number;
+      responseData?: { translatedText?: string };
+    };
+    const translated = data?.responseData?.translatedText?.trim();
+    if (!translated || data?.responseStatus === 429 || translated.toUpperCase().includes('MYMEMORY WARNING')) {
+      return null;
+    }
+    return translated;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function translateSingleViaGooglePublic(text: string, targetCode: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(targetCode)}&dt=t&q=${encodeURIComponent(text)}`;
+    const resp = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as unknown[];
+    const segments = Array.isArray(data?.[0]) ? (data[0] as unknown[]) : null;
+    if (!segments) return null;
+    const translated = segments
+      .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+      .join('')
+      .trim();
+    return translated || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function translateSingleViaPublicEndpoint(text: string, targetCode: string): Promise<string | null> {
+  const chunks = splitIntoChunks(text, 450);
+  const translatedChunks: string[] = [];
+  let myMemoryOk = true;
+  for (const chunk of chunks) {
+    const res = await translateChunkViaMyMemory(chunk, targetCode);
+    if (!res) {
+      myMemoryOk = false;
+      break;
+    }
+    translatedChunks.push(res);
+  }
+  if (myMemoryOk && translatedChunks.length === chunks.length) {
+    return translatedChunks.join(' ');
+  }
+  return translateSingleViaGooglePublic(text, targetCode);
+}
+
+async function translateQaViaPublicEndpoint(
+  question: string,
+  answer: string,
+  targetLanguage: string
+): Promise<{ translatedQuestion: string; translatedAnswer: string } | null> {
+  const code = LANGUAGE_CODES[targetLanguage];
+  if (!code) return null;
+  const [translatedQuestion, translatedAnswer] = await Promise.all([
+    translateSingleViaPublicEndpoint(question, code),
+    translateSingleViaPublicEndpoint(answer, code),
+  ]);
+  if (!translatedQuestion || !translatedAnswer) return null;
+  return { translatedQuestion, translatedAnswer };
+}
+
+function isQuotaOrRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.toLowerCase().includes('quota');
+}
 
 async function startServer() {
   const app = express();
@@ -522,15 +642,10 @@ async function startServer() {
     }
 
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'TranslationUnavailable',
-        message: 'Server translation key (GEMINI_API_KEY) is not configured yet.',
-      });
-      return;
-    }
+    const now = Date.now();
+    let lastError: unknown = null;
 
-    try {
+    if (apiKey) {
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: {
@@ -539,42 +654,72 @@ async function startServer() {
           },
         },
       });
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Translate the following student support question and answer accurately and naturally into ${targetLanguage}. Preserve brand names (Anudip, CMIS, LMS, Mettl, CRD), emails, URLs, and phone numbers exactly.\n\nQuestion: ${question}\nAnswer: ${answer}`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              translatedQuestion: { type: Type.STRING },
-              translatedAnswer: { type: Type.STRING },
+
+      const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+      for (const model of candidateModels) {
+        if ((modelCooldownUntil.get(model) || 0) > now) {
+          continue;
+        }
+        try {
+          const genPromise = ai.models.generateContent({
+            model,
+            contents: `Translate the following student support question and answer accurately and naturally into ${targetLanguage}. Preserve brand names (Anudip, CMIS, LMS, Mettl, CRD), emails, URLs, and phone numbers exactly.\n\nQuestion: ${question}\nAnswer: ${answer}`,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  translatedQuestion: { type: Type.STRING },
+                  translatedAnswer: { type: Type.STRING },
+                },
+                required: ['translatedQuestion', 'translatedAnswer'],
+              },
             },
-            required: ['translatedQuestion', 'translatedAnswer'],
-          },
-        },
-      });
-      const parsed = JSON.parse(response.text || '{}') as {
-        translatedQuestion?: string;
-        translatedAnswer?: string;
-      };
-      if (!parsed.translatedQuestion || !parsed.translatedAnswer) {
-        throw new Error('Malformed translation response');
+          });
+          genPromise.catch(() => undefined);
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => reject(new Error('429 Gemini timeout')), 6000);
+          });
+          const response = await Promise.race([genPromise, timeoutPromise]).finally(() => {
+            if (timeoutId) clearTimeout(timeoutId);
+          });
+          const parsed = JSON.parse(response.text || '{}') as {
+            translatedQuestion?: string;
+            translatedAnswer?: string;
+          };
+          if (parsed.translatedQuestion && parsed.translatedAnswer) {
+            const result = {
+              translatedQuestion: parsed.translatedQuestion,
+              translatedAnswer: parsed.translatedAnswer,
+            };
+            translationCache.set(cacheKey, result);
+            res.json({ targetLanguage, ...result });
+            return;
+          }
+        } catch (err) {
+          lastError = err;
+          if (isQuotaOrRateLimitError(err)) {
+            modelCooldownUntil.set(model, Date.now() + 65_000);
+          }
+        }
       }
-      const result = {
-        translatedQuestion: parsed.translatedQuestion,
-        translatedAnswer: parsed.translatedAnswer,
-      };
-      translationCache.set(cacheKey, result);
-      res.json({ targetLanguage, ...result });
-    } catch (err) {
-      console.error('Translation error:', err);
-      const detail = err instanceof Error ? err.message : 'Unknown translation error';
-      res.status(502).json({
-        error: 'TranslationFailed',
-        message: `Unable to translate into ${targetLanguage} right now (${detail}). Please retry.`,
-      });
     }
+
+    const fallback = await translateQaViaPublicEndpoint(question, answer, targetLanguage);
+    if (fallback) {
+      translationCache.set(cacheKey, fallback);
+      res.json({ targetLanguage, ...fallback });
+      return;
+    }
+
+    if (lastError) {
+      console.error('Translation error (all providers exhausted):', lastError);
+    }
+    res.status(502).json({
+      error: 'TranslationFailed',
+      message: `Unable to translate into ${targetLanguage} right now. Please try again shortly.`,
+    });
   });
 
   app.post('/api/support/ticket', requireAuth, async (req: AuthenticatedRequest, res) => {
