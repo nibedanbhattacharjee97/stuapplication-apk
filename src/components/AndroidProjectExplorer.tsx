@@ -72,14 +72,14 @@ export default function AndroidProjectExplorer() {
         <div className="bg-white rounded-2xl border border-[#D5E1E4] p-5 shadow-xs">
           <div className="flex items-center gap-2.5 text-[#007E8A] font-semibold mb-2">
             <Terminal className="w-5 h-5" />
-            <span>Build APK Without Android Studio</span>
+            <span>Build APK &amp; AAB via GitHub Actions</span>
           </div>
           <p className="text-sm text-[#5C6B73] mb-3">
-            Included <code className="bg-[#F0F7F8] px-1.5 py-0.5 rounded text-[#005F69]">.github/workflows/build-apk.yml</code> builds an installable <code className="bg-[#F0F7F8] px-1.5 py-0.5 rounded text-[#005F69]">app-debug.apk</code> artifact automatically when pushed to GitHub Actions.
+            Included <code className="bg-[#F0F7F8] px-1.5 py-0.5 rounded text-[#005F69]">.github/workflows/build-apk.yml</code> builds both <code className="bg-[#F0F7F8] px-1.5 py-0.5 rounded text-[#005F69]">app-debug.apk</code> and <code className="bg-[#F0F7F8] px-1.5 py-0.5 rounded text-[#005F69]">app-release.aab</code> automatically when pushed to GitHub.
           </p>
           <pre className="bg-[#0F2430] text-[#E2F5F7] text-xs p-3 rounded-xl overflow-x-auto">
-{`./gradlew assembleRelease
-./gradlew bundleRelease`}
+{`gradle assembleDebug
+gradle bundleRelease   # -> app-release.aab`}
           </pre>
         </div>
 
