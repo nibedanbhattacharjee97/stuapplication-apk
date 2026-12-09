@@ -93,6 +93,7 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
 
     private var pinLookupJob: Job? = null
     private var translateJob: Job? = null
+    private var lastSyncedSessionToken: String? = null
 
     init {
         viewModelScope.launch {
@@ -100,13 +101,16 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
                 currentToken = saved?.token
                 _session.value = saved
                 _isSessionLoaded.value = true
-                if (saved != null) {
+                if (saved != null && saved.token != lastSyncedSessionToken) {
+                    lastSyncedSessionToken = saved.token
                     val initialLang = saved.preferredLanguage.ifBlank { "English" }
                     _dashboard.update { it.copy(selectedLanguage = initialLang) }
                     refreshFaqs(silent = true)
                     if (initialLang != "English") {
                         translateSelectedFaq(initialLang)
                     }
+                } else if (saved == null) {
+                    lastSyncedSessionToken = null
                 }
             }
         }
@@ -221,6 +225,7 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
             _newStudentForm.update { it.copy(isSubmitting = true, errorMessage = null) }
             when (val res = repository.submitNewStudent(name, mobile, pin, state)) {
                 is RepoResult.Success -> {
+                    lastSyncedSessionToken = res.data.token
                     currentToken = res.data.token
                     _session.value = res.data
                     _newStudentForm.update { NewStudentFormState() }
@@ -283,6 +288,7 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
             _existingStudentForm.update { it.copy(isSubmitting = true, errorMessage = null) }
             when (val res = repository.verifyExistingStudent(name, mobile, studentId)) {
                 is RepoResult.Success -> {
+                    lastSyncedSessionToken = res.data.token
                     currentToken = res.data.token
                     _session.value = res.data
                     _existingStudentForm.update { ExistingStudentFormState() }
@@ -436,10 +442,20 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
                     ticketSuccessMessage = null
                 )
             }
+            val activeSession = _session.value
             val encoded = withContext(Dispatchers.Default) {
                 attachmentBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
             }
-            when (val res = repository.submitSupportTicket(subject, message, encoded, attachmentMimeType)) {
+            when (
+                val res = repository.submitSupportTicket(
+                    subject = subject,
+                    message = message,
+                    attachmentBase64 = encoded,
+                    attachmentMimeType = attachmentMimeType,
+                    studentName = activeSession?.name,
+                    studentId = activeSession?.studentId
+                )
+            ) {
                 is RepoResult.Success -> {
                     _dashboard.update {
                         it.copy(

@@ -14,6 +14,21 @@ val keystoreProps = Properties().apply {
     }
 }
 
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun configValue(envName: String, propName: String, defaultValue: String = ""): String {
+    return (System.getenv(envName) ?: localProps.getProperty(propName) ?: defaultValue).trim()
+}
+
+fun escapeBuildConfig(value: String): String {
+    return value.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 val releaseStoreFilePath = System.getenv("KEYSTORE_FILE") ?: keystoreProps.getProperty("storeFile")
 val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
 val releaseKeyAlias = System.getenv("KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
@@ -26,6 +41,10 @@ val hasReleaseSigning = releaseKeystoreFile != null &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
+
+val apiBaseUrl = configValue("API_BASE_URL", "api.baseUrl", "")
+val googleSheetsWebhookUrl = configValue("GOOGLE_SHEETS_WEBHOOK_URL", "googleSheets.webhookUrl", "")
+val googleSheetsWebhookSecret = configValue("GOOGLE_SHEETS_WEBHOOK_SECRET", "googleSheets.webhookSecret", "")
 
 android {
     namespace = "org.anudip.studentcare"
@@ -40,18 +59,25 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Configure your public HTTPS backend URL here (e.g. Cloud Run deployed URL)
+        // Configure your public HTTPS backend URL here or via API_BASE_URL secret / local.properties
         buildConfigField(
             "String",
             "API_BASE_URL",
-            "\"https://ais-dev-ua7ueorpunglzsx5xdvndl-760801726763.asia-southeast1.run.app/\""
+            "\"${escapeBuildConfig(apiBaseUrl)}\""
         )
 
-        // Optional: Direct Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec)
+        // Direct Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec)
         buildConfigField(
             "String",
             "GOOGLE_SHEETS_WEBHOOK_URL",
-            "\"\""
+            "\"${escapeBuildConfig(googleSheetsWebhookUrl)}\""
+        )
+
+        // Optional shared secret matching Apps Script Script Property WEBHOOK_SECRET
+        buildConfigField(
+            "String",
+            "GOOGLE_SHEETS_WEBHOOK_SECRET",
+            "\"${escapeBuildConfig(googleSheetsWebhookSecret)}\""
         )
     }
 

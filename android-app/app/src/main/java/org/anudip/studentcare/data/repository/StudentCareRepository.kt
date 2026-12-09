@@ -27,6 +27,10 @@ import org.anudip.studentcare.data.remote.NetworkModule
 import retrofit2.Response
 import java.io.IOException
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 sealed class RepoResult<out T> {
@@ -35,7 +39,7 @@ sealed class RepoResult<out T> {
 }
 
 class StudentCareRepository(
-    private val apiService: AnudipApiService,
+    private val apiService: AnudipApiService?,
     private val sessionDataStore: SessionDataStore
 ) {
     private val gson = Gson()
@@ -55,8 +59,8 @@ class StudentCareRepository(
         val cleanState = state.trim()
 
         val primary = safeCall(
-            call = {
-                apiService.submitNewStudent(
+            call = { service ->
+                service.submitNewStudent(
                     NewStudentRequest(
                         name = cleanName,
                         mobileNumber = cleanMobile,
@@ -96,7 +100,7 @@ class StudentCareRepository(
                 "mobileNumber" to cleanMobile,
                 "pinCode" to cleanPin,
                 "state" to cleanState,
-                "timestamp" to System.currentTimeMillis().toString()
+                "timestamp" to isoNowUtc()
             )
         )
 
@@ -124,8 +128,8 @@ class StudentCareRepository(
         val cleanStudentId = studentId.trim().uppercase()
 
         val primary = safeCall(
-            call = {
-                apiService.verifyExistingStudent(
+            call = { service ->
+                service.verifyExistingStudent(
                     ExistingStudentVerifyRequest(
                         name = cleanName,
                         mobileNumber = cleanMobile,
@@ -160,7 +164,7 @@ class StudentCareRepository(
                 "name" to cleanName,
                 "mobileNumber" to (cleanMobile ?: ""),
                 "studentId" to cleanStudentId,
-                "timestamp" to System.currentTimeMillis().toString()
+                "timestamp" to isoNowUtc()
             )
         )
 
@@ -179,7 +183,7 @@ class StudentCareRepository(
 
     suspend fun fetchFaqs(): RepoResult<FaqsResponse> {
         val primary = safeCall(
-            call = { apiService.getFaqs() },
+            call = { service -> service.getFaqs() },
             onSuccess = { it }
         )
         if (primary is RepoResult.Success) return primary
@@ -189,7 +193,7 @@ class StudentCareRepository(
 
     suspend fun lookupPinCode(pinCode: String): RepoResult<PinLookupResponse> {
         val primary = safeCall(
-            call = { apiService.lookupPinCode(pinCode) },
+            call = { service -> service.lookupPinCode(pinCode) },
             onSuccess = { it }
         )
         if (primary is RepoResult.Success) return primary
@@ -223,8 +227,8 @@ class StudentCareRepository(
         }
 
         val primary = safeCall(
-            call = {
-                apiService.translateQa(
+            call = { service ->
+                service.translateQa(
                     TranslateRequest(
                         question = question,
                         answer = answer,
@@ -248,14 +252,16 @@ class StudentCareRepository(
         subject: String,
         message: String,
         attachmentBase64: String?,
-        attachmentMimeType: String?
+        attachmentMimeType: String?,
+        studentName: String? = null,
+        studentId: String? = null
     ): RepoResult<SupportTicketResponse> {
         val cleanSubject = subject.trim()
         val cleanMessage = message.trim()
 
         val primary = safeCall(
-            call = {
-                apiService.submitSupportTicket(
+            call = { service ->
+                service.submitSupportTicket(
                     SupportTicketRequest(
                         subject = cleanSubject,
                         message = cleanMessage,
@@ -273,15 +279,17 @@ class StudentCareRepository(
         }
 
         val ticketId = "ASC-${System.currentTimeMillis().toString(36).uppercase()}"
-        val webhookPosted = postToGoogleSheetsWebhook(
-            mapOf(
-                "eventType" to "SUPPORT_TICKET",
-                "ticketId" to ticketId,
-                "subject" to cleanSubject,
-                "message" to cleanMessage,
-                "hasAttachment" to (!attachmentBase64.isNullOrBlank())
-            )
-        )
+        val payload = buildMap<String, Any?> {
+            put("eventType", "SUPPORT_TICKET")
+            put("ticketId", ticketId)
+            if (!studentName.isNullOrBlank()) put("studentName", studentName.trim())
+            if (!studentId.isNullOrBlank()) put("studentId", studentId.trim().uppercase())
+            put("subject", cleanSubject)
+            put("message", cleanMessage)
+            put("hasAttachment", !attachmentBase64.isNullOrBlank())
+            put("timestamp", isoNowUtc())
+        }
+        val webhookPosted = postToGoogleSheetsWebhook(payload)
 
         return if (webhookPosted) {
             RepoResult.Success(
@@ -293,7 +301,7 @@ class StudentCareRepository(
             )
         } else {
             RepoResult.Error(
-                "Server sync is not publicly deployed yet. Please use Chat on WhatsApp, Helpline (1800-120-5300), or Email Us (info@anudip.org)."
+                "Support ticket sync is unavailable right now. Please use Chat on WhatsApp, Helpline (1800-120-5300), or Email Us (info@anudip.org)."
             )
         }
     }
@@ -421,24 +429,42 @@ class StudentCareRepository(
             val url = BuildConfig.GOOGLE_SHEETS_WEBHOOK_URL.trim()
             if (url.isBlank()) return@withContext false
             runCatching {
-                val json = gson.toJson(payload)
+                val enrichedPayload = if (BuildConfig.GOOGLE_SHEETS_WEBHOOK_SECRET.isNotBlank()) {
+                    payload + ("secret" to BuildConfig.GOOGLE_SHEETS_WEBHOOK_SECRET.trim())
+                } else {
+                    payload
+                }
+                val json = gson.toJson(enrichedPayload)
                 val body = json.toRequestBody("application/json; charset=utf-8".toMediaType())
                 val request = Request.Builder()
                     .url(url)
                     .post(body)
                     .build()
                 publicClient.newCall(request).execute().use { resp ->
-                    resp.isSuccessful
+                    if (!resp.isSuccessful) return@use false
+                    val respText = resp.body?.string().orEmpty().trim()
+                    if (respText.isBlank()) return@use false
+                    val jsonObj = runCatching { JsonParser.parseString(respText).asJsonObject }.getOrNull()
+                        ?: return@use false
+                    jsonObj.get("ok")?.asBoolean == true
                 }
             }.getOrDefault(false)
         }
 
+    private fun isoNowUtc(): String {
+        return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date())
+    }
+
     private suspend fun <T, R> safeCall(
-        call: suspend () -> Response<T>,
+        call: suspend (AnudipApiService) -> Response<T>,
         onSuccess: suspend (T) -> R
     ): RepoResult<R> {
+        val service = apiService
+            ?: return RepoResult.Error("$BACKEND_UNREACHABLE_PREFIX Public API server not configured.")
         return try {
-            val response = call()
+            val response = call(service)
             if (response.isSuccessful) {
                 val body = response.body()
                 if (body != null) {

@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+*.jks
+*.p12
+*.keystore
+keystore.properties
+local.properties

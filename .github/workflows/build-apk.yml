@@ -48,11 +48,28 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          GOOGLE_SHEETS_WEBHOOK_URL: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_URL }}
+          GOOGLE_SHEETS_WEBHOOK_SECRET: ${{ secrets.GOOGLE_SHEETS_WEBHOOK_SECRET }}
         run: |
           if [ -f "android-app/build.gradle.kts" ]; then
             cd android-app
           fi
-          gradle assembleDebug bundleRelease --no-daemon
+          gradle testDebugUnitTest assembleDebug bundleRelease --no-daemon
+
+      - name: Verify Release AAB Signing
+        run: |
+          AAB_FILE="$(find android-app/app/build/outputs/bundle/release app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' 2>/dev/null | head -n 1)"
+          if [ -z "$AAB_FILE" ]; then
+            echo "No AAB file found!"
+            exit 1
+          fi
+          echo "Found AAB: $AAB_FILE"
+          if [ -n "$KEYSTORE_FILE" ]; then
+            jarsigner -verify -verbose "$AAB_FILE" | tail -n 20
+          else
+            echo "::warning::Release keystore secrets are not configured; AAB is unsigned."
+          fi
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4

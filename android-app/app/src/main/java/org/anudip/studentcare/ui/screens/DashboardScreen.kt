@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -75,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +90,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.anudip.studentcare.data.local.FaqCatalog
 import org.anudip.studentcare.data.model.FaqItem
 import org.anudip.studentcare.data.model.StudentSession
@@ -102,6 +108,7 @@ import org.anudip.studentcare.ui.theme.AnudipOutline
 import org.anudip.studentcare.ui.theme.AnudipTealDark
 import org.anudip.studentcare.ui.theme.AnudipTealPrimary
 import org.anudip.studentcare.ui.viewmodel.DashboardUiState
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -796,6 +803,7 @@ private fun SupportTicketDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var subject by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var attachmentLabel by remember { mutableStateOf<String?>(null) }
@@ -807,9 +815,20 @@ private fun SupportTicketDialog(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            attachmentBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            attachmentMime = context.contentResolver.getType(uri) ?: "image/jpeg"
-            attachmentLabel = "Gallery image attached"
+            attachmentLabel = "Processing gallery image..."
+            scope.launch {
+                val compressed = readAndCompressImage(context, uri)
+                if (compressed != null) {
+                    attachmentBytes = compressed
+                    attachmentMime = "image/jpeg"
+                    attachmentLabel = "Gallery image attached (${compressed.size / 1024} KB)"
+                } else {
+                    attachmentBytes = null
+                    attachmentMime = null
+                    attachmentLabel = null
+                    Toast.makeText(context, "Unable to attach selected image.", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -818,9 +837,20 @@ private fun SupportTicketDialog(
     ) { success ->
         val uri = pendingCameraUri
         if (success && uri != null) {
-            attachmentBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            attachmentMime = "image/jpeg"
-            attachmentLabel = "Camera photo attached"
+            attachmentLabel = "Processing camera photo..."
+            scope.launch {
+                val compressed = readAndCompressImage(context, uri)
+                if (compressed != null) {
+                    attachmentBytes = compressed
+                    attachmentMime = "image/jpeg"
+                    attachmentLabel = "Camera photo attached (${compressed.size / 1024} KB)"
+                } else {
+                    attachmentBytes = null
+                    attachmentMime = null
+                    attachmentLabel = null
+                    Toast.makeText(context, "Unable to process camera photo.", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -943,6 +973,39 @@ private fun buildSessionDetails(session: StudentSession): String {
         if (session.pinCode.isNotBlank()) add("Pin: ${session.pinCode} (${session.state})")
     }.joinToString("  •  ")
 }
+
+private suspend fun readAndCompressImage(context: Context, uri: Uri): ByteArray? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, boundsOpts)
+            }
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return@runCatching null
+            }
+
+            var sampleSize = 1
+            val maxDim = 1280
+            while ((boundsOpts.outWidth / sampleSize) > maxDim || (boundsOpts.outHeight / sampleSize) > maxDim) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return@runCatching null
+
+            try {
+                ByteArrayOutputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    out.toByteArray()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }.getOrNull()
+    }
 
 private fun openWhatsAppChat(context: Context, phone: String, message: String) {
     val encoded = Uri.encode(message)

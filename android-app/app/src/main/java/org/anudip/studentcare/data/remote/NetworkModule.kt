@@ -23,7 +23,12 @@ object NetworkModule {
             .build()
     }
 
-    fun createApiService(tokenProvider: () -> String?): AnudipApiService {
+    fun createApiService(tokenProvider: () -> String?): AnudipApiService? {
+        val rawBaseUrl = BuildConfig.API_BASE_URL.trim()
+        if (rawBaseUrl.isBlank()) {
+            return null
+        }
+
         val authAndJsonGuardInterceptor = Interceptor { chain ->
             val original = chain.request()
             val token = tokenProvider()
@@ -62,10 +67,10 @@ object NetworkModule {
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
 
-        val baseUrl = if (BuildConfig.API_BASE_URL.endsWith("/")) {
-            BuildConfig.API_BASE_URL
+        val baseUrl = if (rawBaseUrl.endsWith("/")) {
+            rawBaseUrl
         } else {
-            "${BuildConfig.API_BASE_URL}/"
+            "$rawBaseUrl/"
         }
 
         return Retrofit.Builder()
