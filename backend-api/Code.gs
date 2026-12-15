@@ -151,7 +151,7 @@ function handleNewStudent_(payload) {
 
   var headers = readHeaders_(sheet);
   var mobileColIdx = findColumnIndex_(headers, [
-    'mobilenumber', 'mobile', 'phoneno', 'phone', 'contactnumber', 'contact'
+    'mobilenumber', 'mobile', 'phoneno', 'phone', 'phonenumber', 'contactnumber', 'contact'
   ]);
 
   if (mobileColIdx !== -1 && sheet.getLastRow() > 1) {
@@ -176,6 +176,17 @@ function handleNewStudent_(payload) {
     pinCode: pinCode,
     state: state
   });
+
+  if (payload.dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      spreadsheet: 'Responce_table_For_new_User',
+      sheetName: sheet.getName(),
+      headers: headers,
+      rowValues: rowValues
+    };
+  }
 
   sheet.appendRow(rowValues);
   return {
@@ -214,17 +225,16 @@ function handleExistingStudent_(payload) {
   ]);
 
   if (studentIdColIdx !== -1 && sheet.getLastRow() > 1) {
-    var existingIds = sheet.getRange(2, studentIdColIdx + 1, sheet.getLastRow() - 1, 1).getValues();
-    for (var i = 0; i < existingIds.length; i++) {
-      if (String(existingIds[i][0] || '').trim().toUpperCase() === studentId) {
-        return {
-          ok: true,
-          spreadsheet: 'Responce Table',
-          sheetName: sheet.getName(),
-          duplicate: true,
-          action: 'preserved_existing'
-        };
-      }
+    var idRange = sheet.getRange(2, studentIdColIdx + 1, sheet.getLastRow() - 1, 1);
+    var match = idRange.createTextFinder(studentId).matchEntireCell(true).matchCase(false).findNext();
+    if (match) {
+      return {
+        ok: true,
+        spreadsheet: 'Responce Table',
+        sheetName: sheet.getName(),
+        duplicate: true,
+        action: 'preserved_existing'
+      };
     }
   }
 
@@ -234,6 +244,17 @@ function handleExistingStudent_(payload) {
     mobileNumber: mobileNumber,
     studentId: studentId
   });
+
+  if (payload.dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      spreadsheet: 'Responce Table',
+      sheetName: sheet.getName(),
+      headers: headers,
+      rowValues: rowValues
+    };
+  }
 
   sheet.appendRow(rowValues);
   return {
@@ -392,6 +413,7 @@ function buildRowFromHeaders_(headers, data) {
       norm === 'mobile' ||
       norm === 'phoneno' ||
       norm === 'phone' ||
+      norm === 'phonenumber' ||
       norm === 'contactnumber' ||
       norm === 'cmisregistermobilenumber' ||
       norm === 'cmisregistermobilenumberoptional' ||
