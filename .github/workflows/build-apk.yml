@@ -57,7 +57,7 @@ jobs:
           if [ -f "android-app/build.gradle.kts" ]; then
             cd android-app
           fi
-          gradle testDebugUnitTest assembleDebug bundleRelease --no-daemon
+          gradle testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
 
       - name: Verify Release AAB Signing
         run: |
@@ -92,15 +92,21 @@ jobs:
             app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
 
-      - name: Publish Signed AAB to Latest Release
+      - name: Publish Signed Builds to Latest Release
         if: env.KEYSTORE_FILE != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           AAB_FILE="$(find android-app/app/build/outputs/bundle/release app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' 2>/dev/null | head -n 1)"
+          REL_APK="$(find android-app/app/build/outputs/apk/release app/build/outputs/apk/release -maxdepth 1 -name '*.apk' 2>/dev/null | head -n 1)"
+          DBG_APK="$(find android-app/app/build/outputs/apk/debug app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' 2>/dev/null | head -n 1)"
+          ASSETS=()
+          [ -n "$AAB_FILE" ] && ASSETS+=("$AAB_FILE")
+          [ -n "$REL_APK" ] && ASSETS+=("$REL_APK")
+          [ -n "$DBG_APK" ] && ASSETS+=("$DBG_APK")
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest "$AAB_FILE" --clobber
+            gh release upload latest "${ASSETS[@]}" --clobber
           else
-            gh release create latest "$AAB_FILE" --title "Latest Signed Build" --notes "Automated signed Android App Bundle build." --prerelease
+            gh release create latest "${ASSETS[@]}" --title "Latest Signed Build" --notes "Automated signed Android App Bundle and APK builds." --prerelease
           fi
 
