@@ -324,75 +324,99 @@ fun TooltipInfoDialog(
 }
 
 @Composable
-fun MathCaptchaField(
+fun MathCaptchaGateDialog(
+    roleLabel: String,
     expression: String,
     answerInput: String,
+    errorMessage: String?,
     onAnswerChange: (String) -> Unit,
     onRefresh: () -> Unit,
-    onDone: () -> Unit,
-    onHelpClick: ((String, String) -> Unit)? = null
+    onVerify: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    FieldLabelWithHelp(
-        label = "Human Verification (Solve Captcha)",
-        helpText = "Solve the quick math problem shown below to continue.",
-        onHelpClick = onHelpClick
-    )
-    Spacer(modifier = Modifier.height(6.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .height(54.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = AnudipMintContainer,
-            border = BorderStroke(1.dp, AnudipTealPrimary.copy(alpha = 0.35f))
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Hope you are not a machine",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = AnudipTealPrimary
+            )
+        },
+        text = {
+            androidx.compose.foundation.layout.Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = expression,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = AnudipTealDark
+                    text = "Please solve this quick math captcha to continue as $roleLabel:",
+                    style = MaterialTheme.typography.bodyMedium
                 )
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.size(32.dp)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = AnudipMintContainer,
+                    border = BorderStroke(1.dp, AnudipTealPrimary.copy(alpha = 0.35f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Generate new captcha",
-                        tint = AnudipTealDark,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = expression,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = AnudipTealDark
+                        )
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "New captcha",
+                                tint = AnudipTealDark,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
+                OutlinedTextField(
+                    value = answerInput,
+                    onValueChange = onAnswerChange,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text("Enter answer") },
+                    placeholder = { Text("e.g. 35") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { onVerify() }
+                    )
+                )
+                ErrorMessageCard(message = errorMessage)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onVerify,
+                colors = ButtonDefaults.buttonColors(containerColor = AnudipTealPrimary)
+            ) {
+                Text("Verify & Continue")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
             }
         }
-        OutlinedTextField(
-            value = answerInput,
-            onValueChange = onAnswerChange,
-            singleLine = true,
-            modifier = Modifier.width(120.dp),
-            shape = RoundedCornerShape(12.dp),
-            placeholder = { Text("Ans") },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { onDone() }
-            )
-        )
-    }
+    )
 }
 
 @Composable

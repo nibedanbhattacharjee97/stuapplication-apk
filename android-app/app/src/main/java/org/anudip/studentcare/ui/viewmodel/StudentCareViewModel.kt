@@ -22,7 +22,6 @@ import org.anudip.studentcare.data.remote.NetworkModule
 import org.anudip.studentcare.data.repository.RepoResult
 import org.anudip.studentcare.data.repository.StudentCareRepository
 import org.anudip.studentcare.util.LocationHelper
-import org.anudip.studentcare.util.MathCaptcha
 import org.anudip.studentcare.util.NetworkMonitor
 
 data class NewStudentFormState(
@@ -30,8 +29,6 @@ data class NewStudentFormState(
     val mobileNumber: String = "",
     val pinCode: String = "",
     val state: String = "",
-    val captcha: MathCaptcha = MathCaptcha.generate(),
-    val captchaInput: String = "",
     val isLookingUpPin: Boolean = false,
     val isDetectingGps: Boolean = false,
     val isSubmitting: Boolean = false,
@@ -42,8 +39,6 @@ data class ExistingStudentFormState(
     val name: String = "",
     val mobileNumber: String = "",
     val studentId: String = "",
-    val captcha: MathCaptcha = MathCaptcha.generate(),
-    val captchaInput: String = "",
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null
 )
@@ -149,17 +144,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         _newStudentForm.update { it.copy(state = value, errorMessage = null) }
     }
 
-    fun updateNewCaptchaInput(value: String) {
-        val digits = value.filter { it.isDigit() }.take(4)
-        _newStudentForm.update { it.copy(captchaInput = digits, errorMessage = null) }
-    }
-
-    fun refreshNewCaptcha() {
-        _newStudentForm.update {
-            it.copy(captcha = MathCaptcha.generate(), captchaInput = "", errorMessage = null)
-        }
-    }
-
     private suspend fun lookupPinCode(pinCode: String) {
         _newStudentForm.update { it.copy(isLookingUpPin = true) }
         val result = repository.lookupPinCode(pinCode)
@@ -236,17 +220,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
             }
             return
         }
-        val captchaError = validateCaptcha(form.captcha, form.captchaInput)
-        if (captchaError != null) {
-            _newStudentForm.update {
-                it.copy(
-                    captcha = if (form.captchaInput.isNotBlank()) MathCaptcha.generate() else it.captcha,
-                    captchaInput = if (form.captchaInput.isNotBlank()) "" else it.captchaInput,
-                    errorMessage = captchaError
-                )
-            }
-            return
-        }
 
         viewModelScope.launch {
             _newStudentForm.update { it.copy(isSubmitting = true, errorMessage = null) }
@@ -284,27 +257,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         _existingStudentForm.update { it.copy(studentId = cleaned, errorMessage = null) }
     }
 
-    fun updateExistingCaptchaInput(value: String) {
-        val digits = value.filter { it.isDigit() }.take(4)
-        _existingStudentForm.update { it.copy(captchaInput = digits, errorMessage = null) }
-    }
-
-    fun refreshExistingCaptcha() {
-        _existingStudentForm.update {
-            it.copy(captcha = MathCaptcha.generate(), captchaInput = "", errorMessage = null)
-        }
-    }
-
-    private fun validateCaptcha(captcha: MathCaptcha, rawInput: String): String? {
-        if (rawInput.trim().isEmpty()) {
-            return "Please solve the math captcha to continue."
-        }
-        if (!captcha.matches(rawInput)) {
-            return "Incorrect captcha answer. Please solve the new challenge."
-        }
-        return null
-    }
-
     fun submitExistingStudent(onSuccess: () -> Unit) {
         val form = _existingStudentForm.value
         val name = form.name.trim()
@@ -328,17 +280,6 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         if (mobile.isNotEmpty() && !mobile.matches(Regex("^[6-9]\\d{9}$"))) {
             _existingStudentForm.update {
                 it.copy(errorMessage = "CMIS Register Mobile Number must be a valid 10-digit mobile number.")
-            }
-            return
-        }
-        val captchaError = validateCaptcha(form.captcha, form.captchaInput)
-        if (captchaError != null) {
-            _existingStudentForm.update {
-                it.copy(
-                    captcha = if (form.captchaInput.isNotBlank()) MathCaptcha.generate() else it.captcha,
-                    captchaInput = if (form.captchaInput.isNotBlank()) "" else it.captchaInput,
-                    errorMessage = captchaError
-                )
             }
             return
         }

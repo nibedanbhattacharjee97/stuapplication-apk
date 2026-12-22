@@ -80,8 +80,6 @@ fun AppNavHost(
                 onPinCodeChange = viewModel::updateNewPinCode,
                 onStateChange = viewModel::updateNewState,
                 onDetectGps = viewModel::detectLocationFromGps,
-                onCaptchaInputChange = viewModel::updateNewCaptchaInput,
-                onRefreshCaptcha = viewModel::refreshNewCaptcha,
                 onSubmit = {
                     viewModel.submitNewStudent {
                         navController.navigate(Routes.DASHBOARD) {
@@ -100,8 +98,6 @@ fun AppNavHost(
                 onNameChange = viewModel::updateExistingName,
                 onMobileChange = viewModel::updateExistingMobile,
                 onStudentIdChange = viewModel::updateExistingStudentId,
-                onCaptchaInputChange = viewModel::updateExistingCaptchaInput,
-                onRefreshCaptcha = viewModel::refreshExistingCaptcha,
                 onSubmit = {
                     viewModel.submitExistingStudent {
                         navController.navigate(Routes.DASHBOARD) {

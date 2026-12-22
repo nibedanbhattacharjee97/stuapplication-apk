@@ -26,6 +26,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,13 +37,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import org.anudip.studentcare.data.model.StudentType
 import org.anudip.studentcare.ui.components.AnudipCaresBannerCard
+import org.anudip.studentcare.ui.components.MathCaptchaGateDialog
 import org.anudip.studentcare.ui.components.OfflineStatusBanner
 import org.anudip.studentcare.ui.theme.AnudipBackground
 import org.anudip.studentcare.ui.theme.AnudipMintContainer
 import org.anudip.studentcare.ui.theme.AnudipNavy
 import org.anudip.studentcare.ui.theme.AnudipOutline
 import org.anudip.studentcare.ui.theme.AnudipTealPrimary
+import org.anudip.studentcare.util.MathCaptcha
 
 @Composable
 fun RoleSelectionScreen(
@@ -47,6 +54,18 @@ fun RoleSelectionScreen(
     onNewStudentClick: () -> Unit,
     onExistingStudentClick: () -> Unit
 ) {
+    var pendingRole by remember { mutableStateOf<StudentType?>(null) }
+    var captcha by remember { mutableStateOf(MathCaptcha.generate()) }
+    var captchaInput by remember { mutableStateOf("") }
+    var captchaError by remember { mutableStateOf<String?>(null) }
+
+    fun openCaptchaFor(role: StudentType) {
+        pendingRole = role
+        captcha = MathCaptcha.generate()
+        captchaInput = ""
+        captchaError = null
+    }
+
     Scaffold(
         containerColor = AnudipBackground
     ) { innerPadding ->
@@ -91,7 +110,7 @@ fun RoleSelectionScreen(
                 icon = Icons.Default.PersonAdd,
                 accentColor = AnudipTealPrimary,
                 containerColor = AnudipMintContainer,
-                onClick = onNewStudentClick
+                onClick = { openCaptchaFor(StudentType.NEW_STUDENT) }
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -103,7 +122,7 @@ fun RoleSelectionScreen(
                 icon = Icons.Default.School,
                 accentColor = AnudipNavy,
                 containerColor = Color(0xFFE6EEF6),
-                onClick = onExistingStudentClick
+                onClick = { openCaptchaFor(StudentType.EXISTING_STUDENT) }
             )
 
             Spacer(modifier = Modifier.height(32.dp))
@@ -115,6 +134,42 @@ fun RoleSelectionScreen(
                 textAlign = TextAlign.Center
             )
         }
+    }
+
+    pendingRole?.let { target ->
+        MathCaptchaGateDialog(
+            roleLabel = target.label,
+            expression = captcha.expression,
+            answerInput = captchaInput,
+            errorMessage = captchaError,
+            onAnswerChange = { raw ->
+                captchaInput = raw.filter { it.isDigit() }.take(4)
+                captchaError = null
+            },
+            onRefresh = {
+                captcha = MathCaptcha.generate()
+                captchaInput = ""
+                captchaError = null
+            },
+            onVerify = {
+                val trimmed = captchaInput.trim()
+                if (trimmed.isEmpty()) {
+                    captchaError = "Please solve the math captcha to continue."
+                } else if (!captcha.matches(trimmed)) {
+                    captcha = MathCaptcha.generate()
+                    captchaInput = ""
+                    captchaError = "Incorrect answer. Please solve the new challenge."
+                } else {
+                    pendingRole = null
+                    if (target == StudentType.NEW_STUDENT) {
+                        onNewStudentClick()
+                    } else {
+                        onExistingStudentClick()
+                    }
+                }
+            },
+            onDismiss = { pendingRole = null }
+        )
     }
 }
 
