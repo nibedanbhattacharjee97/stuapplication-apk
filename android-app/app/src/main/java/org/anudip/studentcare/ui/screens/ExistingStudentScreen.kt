@@ -38,6 +38,7 @@ import org.anudip.studentcare.ui.components.AnudipCaresBannerCard
 import org.anudip.studentcare.ui.components.ChangeRoleButtonRow
 import org.anudip.studentcare.ui.components.ErrorMessageCard
 import org.anudip.studentcare.ui.components.FieldLabelWithHelp
+import org.anudip.studentcare.ui.components.MathCaptchaField
 import org.anudip.studentcare.ui.components.OfflineStatusBanner
 import org.anudip.studentcare.ui.components.PrimarySubmitButton
 import org.anudip.studentcare.ui.components.TooltipInfoDialog
@@ -53,6 +54,8 @@ fun ExistingStudentScreen(
     onNameChange: (String) -> Unit,
     onMobileChange: (String) -> Unit,
     onStudentIdChange: (String) -> Unit,
+    onCaptchaInputChange: (String) -> Unit,
+    onRefreshCaptcha: () -> Unit,
     onSubmit: () -> Unit,
     onChangeRole: () -> Unit
 ) {
@@ -169,14 +172,25 @@ fun ExistingStudentScreen(
                         placeholder = { Text("e.g., AF05319302") },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Characters,
-                            imeAction = ImeAction.Done
+                            imeAction = ImeAction.Next
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = {
-                                focusManager.clearFocus()
-                                onSubmit()
-                            }
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         )
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    MathCaptchaField(
+                        expression = formState.captcha.expression,
+                        answerInput = formState.captchaInput,
+                        onAnswerChange = onCaptchaInputChange,
+                        onRefresh = onRefreshCaptcha,
+                        onDone = {
+                            focusManager.clearFocus()
+                            onSubmit()
+                        },
+                        onHelpClick = { t, m -> helpDialog = t to m }
                     )
 
                     Spacer(modifier = Modifier.height(18.dp))

@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -31,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,13 +47,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.anudip.studentcare.R
 import org.anudip.studentcare.ui.theme.AnudipErrorBg
 import org.anudip.studentcare.ui.theme.AnudipErrorText
+import org.anudip.studentcare.ui.theme.AnudipMintContainer
 import org.anudip.studentcare.ui.theme.AnudipOutline
 import org.anudip.studentcare.ui.theme.AnudipSuccessBg
 import org.anudip.studentcare.ui.theme.AnudipSuccessText
+import org.anudip.studentcare.ui.theme.AnudipTealDark
 import org.anudip.studentcare.ui.theme.AnudipTealPrimary
 
 @Composable
@@ -313,6 +321,78 @@ fun TooltipInfoDialog(
             }
         }
     )
+}
+
+@Composable
+fun MathCaptchaField(
+    expression: String,
+    answerInput: String,
+    onAnswerChange: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onDone: () -> Unit,
+    onHelpClick: ((String, String) -> Unit)? = null
+) {
+    FieldLabelWithHelp(
+        label = "Human Verification (Solve Captcha)",
+        helpText = "Solve the quick math problem shown below to continue.",
+        onHelpClick = onHelpClick
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .height(54.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = AnudipMintContainer,
+            border = BorderStroke(1.dp, AnudipTealPrimary.copy(alpha = 0.35f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = expression,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = AnudipTealDark
+                )
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Generate new captcha",
+                        tint = AnudipTealDark,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        OutlinedTextField(
+            value = answerInput,
+            onValueChange = onAnswerChange,
+            singleLine = true,
+            modifier = Modifier.width(120.dp),
+            shape = RoundedCornerShape(12.dp),
+            placeholder = { Text("Ans") },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { onDone() }
+            )
+        )
+    }
 }
 
 @Composable

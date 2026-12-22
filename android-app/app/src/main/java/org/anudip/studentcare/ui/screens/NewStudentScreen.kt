@@ -54,6 +54,7 @@ import org.anudip.studentcare.ui.components.AnudipCaresBannerCard
 import org.anudip.studentcare.ui.components.ChangeRoleButtonRow
 import org.anudip.studentcare.ui.components.ErrorMessageCard
 import org.anudip.studentcare.ui.components.FieldLabelWithHelp
+import org.anudip.studentcare.ui.components.MathCaptchaField
 import org.anudip.studentcare.ui.components.OfflineStatusBanner
 import org.anudip.studentcare.ui.components.PrimarySubmitButton
 import org.anudip.studentcare.ui.components.TooltipInfoDialog
@@ -71,6 +72,8 @@ fun NewStudentScreen(
     onPinCodeChange: (String) -> Unit,
     onStateChange: (String) -> Unit,
     onDetectGps: () -> Unit,
+    onCaptchaInputChange: (String) -> Unit,
+    onRefreshCaptcha: () -> Unit,
     onSubmit: () -> Unit,
     onChangeRole: () -> Unit
 ) {
@@ -251,13 +254,10 @@ fun NewStudentScreen(
                             placeholder = { Text("Auto-detected from GPS / Pin Code") },
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Words,
-                                imeAction = ImeAction.Done
+                                imeAction = ImeAction.Next
                             ),
                             keyboardActions = KeyboardActions(
-                                onDone = {
-                                    focusManager.clearFocus()
-                                    onSubmit()
-                                }
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
                             )
                         )
                         OutlinedButton(
@@ -284,6 +284,20 @@ fun NewStudentScreen(
                             Text("GPS")
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    MathCaptchaField(
+                        expression = formState.captcha.expression,
+                        answerInput = formState.captchaInput,
+                        onAnswerChange = onCaptchaInputChange,
+                        onRefresh = onRefreshCaptcha,
+                        onDone = {
+                            focusManager.clearFocus()
+                            onSubmit()
+                        },
+                        onHelpClick = { t, m -> helpDialog = t to m }
+                    )
 
                     Spacer(modifier = Modifier.height(18.dp))
 
