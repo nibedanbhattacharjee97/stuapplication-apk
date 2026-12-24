@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import org.anudip.studentcare.ui.components.AnudipCaresBannerCard
 import org.anudip.studentcare.ui.components.ChangeRoleButtonRow
+import org.anudip.studentcare.ui.components.DpdpConsentDeclaration
 import org.anudip.studentcare.ui.components.ErrorMessageCard
 import org.anudip.studentcare.ui.components.FieldLabelWithHelp
 import org.anudip.studentcare.ui.components.OfflineStatusBanner
@@ -71,6 +72,7 @@ fun NewStudentScreen(
     onPinCodeChange: (String) -> Unit,
     onStateChange: (String) -> Unit,
     onDetectGps: () -> Unit,
+    onConsentChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
     onChangeRole: () -> Unit
 ) {
@@ -285,7 +287,20 @@ fun NewStudentScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    DpdpConsentDeclaration(
+                        checked = formState.consentAccepted,
+                        onCheckedChange = onConsentChange,
+                        onViewNoticeClick = {
+                            helpDialog = "DPDP Act 2023 Data Notice" to
+                                "Data Fiduciary: Anudip Foundation for Social Welfare.\n\n" +
+                                "Purpose: Your Name, Mobile Number, Pin Code, and State are collected voluntarily for course guidance, student verification, and support.\n\n" +
+                                "Rights: You may withdraw consent or request deletion anytime by emailing monitoring1@anudip.org or calling 1800-120-8733."
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     PrimarySubmitButton(
                         text = "✅ Submit",

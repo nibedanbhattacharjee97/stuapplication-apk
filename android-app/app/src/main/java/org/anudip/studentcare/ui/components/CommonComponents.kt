@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -321,6 +324,66 @@ fun TooltipInfoDialog(
             }
         }
     )
+}
+
+@Composable
+fun DpdpConsentDeclaration(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onViewNoticeClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = AnudipMintContainer.copy(alpha = 0.55f),
+        border = BorderStroke(
+            1.dp,
+            if (checked) AnudipTealPrimary else AnudipOutline
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onCheckedChange(!checked) }
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = AnudipTealPrimary,
+                        uncheckedColor = AnudipTealDark
+                    )
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Declaration & DPDP Act Consent",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AnudipTealDark
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = "I hereby voluntarily submit my details and consent to Anudip Foundation collecting and using them solely for student verification, training guidance, and support under the Digital Personal Data Protection (DPDP) Act, 2023.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Read DPDP Data Notice & Deletion Rights",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AnudipTealPrimary,
+                        modifier = Modifier.clickable { onViewNoticeClick() }
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

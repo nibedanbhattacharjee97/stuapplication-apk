@@ -80,6 +80,7 @@ fun AppNavHost(
                 onPinCodeChange = viewModel::updateNewPinCode,
                 onStateChange = viewModel::updateNewState,
                 onDetectGps = viewModel::detectLocationFromGps,
+                onConsentChange = viewModel::updateNewConsent,
                 onSubmit = {
                     viewModel.submitNewStudent {
                         navController.navigate(Routes.DASHBOARD) {
@@ -98,6 +99,7 @@ fun AppNavHost(
                 onNameChange = viewModel::updateExistingName,
                 onMobileChange = viewModel::updateExistingMobile,
                 onStudentIdChange = viewModel::updateExistingStudentId,
+                onConsentChange = viewModel::updateExistingConsent,
                 onSubmit = {
                     viewModel.submitExistingStudent {
                         navController.navigate(Routes.DASHBOARD) {

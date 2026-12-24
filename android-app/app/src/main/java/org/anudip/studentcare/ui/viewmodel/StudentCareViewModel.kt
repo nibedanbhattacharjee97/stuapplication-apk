@@ -29,6 +29,7 @@ data class NewStudentFormState(
     val mobileNumber: String = "",
     val pinCode: String = "",
     val state: String = "",
+    val consentAccepted: Boolean = false,
     val isLookingUpPin: Boolean = false,
     val isDetectingGps: Boolean = false,
     val isSubmitting: Boolean = false,
@@ -39,6 +40,7 @@ data class ExistingStudentFormState(
     val name: String = "",
     val mobileNumber: String = "",
     val studentId: String = "",
+    val consentAccepted: Boolean = false,
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null
 )
@@ -144,6 +146,10 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         _newStudentForm.update { it.copy(state = value, errorMessage = null) }
     }
 
+    fun updateNewConsent(accepted: Boolean) {
+        _newStudentForm.update { it.copy(consentAccepted = accepted, errorMessage = null) }
+    }
+
     private suspend fun lookupPinCode(pinCode: String) {
         _newStudentForm.update { it.copy(isLookingUpPin = true) }
         val result = repository.lookupPinCode(pinCode)
@@ -220,6 +226,12 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
             }
             return
         }
+        if (!form.consentAccepted) {
+            _newStudentForm.update {
+                it.copy(errorMessage = "Please accept the DPDP Act consent declaration checkbox to continue.")
+            }
+            return
+        }
 
         viewModelScope.launch {
             _newStudentForm.update { it.copy(isSubmitting = true, errorMessage = null) }
@@ -257,6 +269,10 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         _existingStudentForm.update { it.copy(studentId = cleaned, errorMessage = null) }
     }
 
+    fun updateExistingConsent(accepted: Boolean) {
+        _existingStudentForm.update { it.copy(consentAccepted = accepted, errorMessage = null) }
+    }
+
     fun submitExistingStudent(onSuccess: () -> Unit) {
         val form = _existingStudentForm.value
         val name = form.name.trim()
@@ -280,6 +296,12 @@ class StudentCareViewModel(application: Application) : AndroidViewModel(applicat
         if (mobile.isNotEmpty() && !mobile.matches(Regex("^[6-9]\\d{9}$"))) {
             _existingStudentForm.update {
                 it.copy(errorMessage = "CMIS Register Mobile Number must be a valid 10-digit mobile number.")
+            }
+            return
+        }
+        if (!form.consentAccepted) {
+            _existingStudentForm.update {
+                it.copy(errorMessage = "Please accept the DPDP Act consent declaration checkbox to continue.")
             }
             return
         }

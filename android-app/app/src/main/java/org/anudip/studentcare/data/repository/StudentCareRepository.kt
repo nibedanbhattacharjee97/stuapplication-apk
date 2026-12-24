@@ -100,6 +100,8 @@ class StudentCareRepository(
                 "mobileNumber" to cleanMobile,
                 "pinCode" to cleanPin,
                 "state" to cleanState,
+                "consentAccepted" to true,
+                "consentVersion" to "DPDP-2023-v1",
                 "timestamp" to isoNowUtc()
             )
         )
@@ -164,6 +166,8 @@ class StudentCareRepository(
                 "name" to cleanName,
                 "mobileNumber" to (cleanMobile ?: ""),
                 "studentId" to cleanStudentId,
+                "consentAccepted" to true,
+                "consentVersion" to "DPDP-2023-v1",
                 "timestamp" to isoNowUtc()
             )
         )
