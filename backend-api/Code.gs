@@ -15,11 +15,13 @@
 var CONFIG = {
   EXISTING_STUDENT_SPREADSHEET_ID: '1eqcD5GyRFexRTgMTFkrBV-CcWpsmEnC2wjLlD_-4X5k', // Responce Table
   NEW_STUDENT_SPREADSHEET_ID: '1ssdr88b1SMyv-qZxQVxceZnfXEvlda8Wd3ol-YCNWkI',      // Responce_table_For_new_User
+  CMIS_ID_SPREADSHEET_ID: '19Yfv_onEZ53GkXlCugsaLIZu-NVEGPcozDLN66LLfco',          // cmis_id master list
 
   // Leave blank ('') to automatically use the first existing tab in each spreadsheet,
   // or set an exact tab name (e.g. 'Sheet1') if your workbook has multiple tabs.
   EXISTING_STUDENT_TAB: '',
   NEW_STUDENT_TAB: '',
+  CMIS_ID_TAB: '',
   SUPPORT_TICKET_TAB: 'Support_Tickets'
 };
 
@@ -200,6 +202,11 @@ function handleExistingStudent_(payload) {
     return { ok: false, error: 'Invalid 10-digit Indian mobile number' };
   }
 
+  // Verify Student ID against the official cmis_id spreadsheet
+  if (!verifyCmisIdExists_(studentId)) {
+    return { ok: false, code: 'INVALID_CMIS_ID', error: 'This is not your ID.' };
+  }
+
   var sheet = getTargetSheet_(
     CONFIG.EXISTING_STUDENT_SPREADSHEET_ID,
     CONFIG.EXISTING_STUDENT_TAB,
@@ -312,6 +319,25 @@ function handleSupportTicket_(payload) {
     duplicate: false,
     action: 'appended'
   };
+}
+
+/**
+ * Verifies whether the given Student ID exists in the official cmis_id spreadsheet.
+ */
+function verifyCmisIdExists_(studentId) {
+  var ss = SpreadsheetApp.openById(CONFIG.CMIS_ID_SPREADSHEET_ID);
+  var sheet = CONFIG.CMIS_ID_TAB
+    ? ss.getSheetByName(CONFIG.CMIS_ID_TAB)
+    : ss.getSheets()[0];
+  if (!sheet || sheet.getLastRow() <= 1) return false;
+
+  var headers = readHeaders_(sheet);
+  var idCol = findColumnIndex_(headers, ['cmisid', 'cmis_id', 'studentid', 'student_id', 'id']);
+  if (idCol === -1) idCol = 0;
+
+  var idRange = sheet.getRange(2, idCol + 1, sheet.getLastRow() - 1, 1);
+  var match = idRange.createTextFinder(studentId).matchEntireCell(true).matchCase(false).findNext();
+  return Boolean(match);
 }
 
 /**

@@ -38,6 +38,12 @@ sealed class RepoResult<out T> {
     data class Error(val message: String, val isUnauthorized: Boolean = false) : RepoResult<Nothing>()
 }
 
+private sealed class WebhookResult {
+    data object Success : WebhookResult()
+    data class Rejected(val message: String) : WebhookResult()
+    data object Unavailable : WebhookResult()
+}
+
 class StudentCareRepository(
     private val apiService: AnudipApiService?,
     private val sessionDataStore: SessionDataStore
@@ -160,17 +166,29 @@ class StudentCareRepository(
             return primary
         }
 
-        postToGoogleSheetsWebhook(
-            mapOf(
-                "eventType" to "EXISTING_STUDENT",
-                "name" to cleanName,
-                "mobileNumber" to (cleanMobile ?: ""),
-                "studentId" to cleanStudentId,
-                "consentAccepted" to true,
-                "consentVersion" to "DPDP-2023-v1",
-                "timestamp" to isoNowUtc()
+        when (
+            val webhookRes = postToGoogleSheetsWebhook(
+                mapOf(
+                    "eventType" to "EXISTING_STUDENT",
+                    "name" to cleanName,
+                    "mobileNumber" to (cleanMobile ?: ""),
+                    "studentId" to cleanStudentId,
+                    "consentAccepted" to true,
+                    "consentVersion" to "DPDP-2023-v1",
+                    "timestamp" to isoNowUtc()
+                )
             )
-        )
+        ) {
+            is WebhookResult.Rejected -> return RepoResult.Error(webhookRes.message)
+            is WebhookResult.Unavailable -> {
+                if (BuildConfig.GOOGLE_SHEETS_WEBHOOK_URL.isNotBlank()) {
+                    return RepoResult.Error(
+                        "Unable to verify your Student ID right now. Please check your internet connection and try again."
+                    )
+                }
+            }
+            is WebhookResult.Success -> Unit
+        }
 
         val localSession = StudentSession(
             token = "local-${UUID.randomUUID()}",
@@ -296,18 +314,18 @@ class StudentCareRepository(
             put("hasAttachment", !attachmentBase64.isNullOrBlank())
             put("timestamp", isoNowUtc())
         }
-        val webhookPosted = postToGoogleSheetsWebhook(payload)
+        val webhookRes = postToGoogleSheetsWebhook(payload)
 
-        return if (webhookPosted) {
-            RepoResult.Success(
+        return when (webhookRes) {
+            is WebhookResult.Success -> RepoResult.Success(
                 SupportTicketResponse(
                     success = true,
                     ticketId = ticketId,
                     message = "Your query has been submitted to Anudip Student Care."
                 )
             )
-        } else {
-            RepoResult.Error(
+            is WebhookResult.Rejected -> RepoResult.Error(webhookRes.message)
+            is WebhookResult.Unavailable -> RepoResult.Error(
                 "Support ticket sync is unavailable right now. Please use Chat on WhatsApp, Helpline (1800-120-5300), or Email Us (info@anudip.org)."
             )
         }
@@ -431,11 +449,11 @@ class StudentCareRepository(
         return chunks
     }
 
-    private suspend fun postToGoogleSheetsWebhook(payload: Map<String, Any?>): Boolean =
+    private suspend fun postToGoogleSheetsWebhook(payload: Map<String, Any?>): WebhookResult =
         withContext(Dispatchers.IO) {
             val url = BuildConfig.GOOGLE_SHEETS_WEBHOOK_URL.trim()
             if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) {
-                return@withContext false
+                return@withContext WebhookResult.Unavailable
             }
             runCatching {
                 val enrichedPayload = if (BuildConfig.GOOGLE_SHEETS_WEBHOOK_SECRET.isNotBlank()) {
@@ -450,14 +468,23 @@ class StudentCareRepository(
                     .post(body)
                     .build()
                 publicClient.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
+                    if (!resp.isSuccessful) return@use WebhookResult.Unavailable
                     val respText = resp.body?.string().orEmpty().trim()
-                    if (respText.isBlank()) return@use false
+                    if (respText.isBlank()) return@use WebhookResult.Unavailable
                     val jsonObj = runCatching { JsonParser.parseString(respText).asJsonObject }.getOrNull()
-                        ?: return@use false
-                    jsonObj.get("ok")?.asBoolean == true
+                        ?: return@use WebhookResult.Unavailable
+                    if (jsonObj.get("ok")?.asBoolean == true) {
+                        WebhookResult.Success
+                    } else {
+                        val errMsg = jsonObj.get("error")?.asString?.takeIf { it.isNotBlank() }
+                        if (errMsg != null) {
+                            WebhookResult.Rejected(errMsg)
+                        } else {
+                            WebhookResult.Unavailable
+                        }
+                    }
                 }
-            }.getOrDefault(false)
+            }.getOrDefault(WebhookResult.Unavailable)
         }
 
     private fun isoNowUtc(): String {
