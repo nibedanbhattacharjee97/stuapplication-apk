@@ -809,6 +809,7 @@ private fun SupportTicketDialog(
     var attachmentLabel by remember { mutableStateOf<String?>(null) }
     var attachmentBytes by remember { mutableStateOf<ByteArray?>(null) }
     var attachmentMime by remember { mutableStateOf<String?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
     val galleryLauncher = rememberLauncherForActivityResult(
@@ -836,10 +837,14 @@ private fun SupportTicketDialog(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
+        val file = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
         if (success && uri != null) {
             attachmentLabel = "Processing camera photo..."
             scope.launch {
                 val compressed = readAndCompressImage(context, uri)
+                withContext(Dispatchers.IO) { runCatching { file?.delete() } }
                 if (compressed != null) {
                     attachmentBytes = compressed
                     attachmentMime = "image/jpeg"
@@ -851,17 +856,23 @@ private fun SupportTicketDialog(
                     Toast.makeText(context, "Unable to process camera photo.", Toast.LENGTH_SHORT).show()
                 }
             }
+        } else {
+            runCatching { file?.delete() }
         }
     }
 
     fun launchCamera() {
-        val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+        val dir = File(context.cacheDir, "camera_captures").apply {
+            mkdirs()
+            listFiles()?.forEach { old -> runCatching { old.delete() } }
+        }
         val photoFile = File.createTempFile("ticket_", ".jpg", dir)
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
             photoFile
         )
+        pendingCameraFile = photoFile
         pendingCameraUri = uri
         cameraLauncher.launch(uri)
     }
@@ -1014,8 +1025,13 @@ private fun openWhatsAppChat(context: Context, phone: String, message: String) {
 }
 
 private fun openExternalUrl(context: Context, url: String) {
+    val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
+    if (parsed == null || !parsed.scheme.equals("https", ignoreCase = true)) {
+        Toast.makeText(context, "Blocked unsafe link.", Toast.LENGTH_SHORT).show()
+        return
+    }
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
     }.onFailure {
         Toast.makeText(context, "No browser app available to open link.", Toast.LENGTH_SHORT).show()
     }

@@ -25,7 +25,18 @@ const PORT = Number(process.env.PORT) || 3000;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const SESSION_SECRET =
   process.env.SESSION_SECRET ||
-  crypto.createHash('sha256').update(process.env.GEMINI_API_KEY || 'anudip-local-dev-secret').digest('hex');
+  (process.env.GEMINI_API_KEY
+    ? crypto.createHash('sha256').update(process.env.GEMINI_API_KEY).digest('hex')
+    : crypto.randomBytes(32).toString('hex'));
+
+function sanitizeForSheetCell(value: unknown, maxLen = 2000): string {
+  const cleaned = String(value ?? '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .trim()
+    .slice(0, maxLen);
+  if (!cleaned) return '';
+  return /^[=+\-@\t\r]/.test(cleaned) ? `'${cleaned}` : cleaned;
+}
 
 const DATA_DIR = path.join(__dirname, 'data');
 const STORE_PATH = path.join(DATA_DIR, 'anudip_store.json');
@@ -143,7 +154,9 @@ async function forwardToGoogleSheetsWebhook(eventType: string, payload: Record<s
     const bodyPayload: Record<string, unknown> = {
       eventType,
       timestamp: new Date().toISOString(),
-      ...payload,
+      ...Object.fromEntries(
+        Object.entries(payload).map(([k, v]) => [k, typeof v === 'string' ? sanitizeForSheetCell(v) : v])
+      ),
     };
     if (process.env.GOOGLE_SHEETS_WEBHOOK_SECRET) {
       bodyPayload.secret = process.env.GOOGLE_SHEETS_WEBHOOK_SECRET;
@@ -401,6 +414,13 @@ function isQuotaOrRateLimitError(err: unknown): boolean {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
   app.use(express.json({ limit: '8mb' }));
 
   app.get('/api/health', (_req, res) => {

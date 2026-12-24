@@ -1,6 +1,7 @@
 package org.anudip.studentcare
 
 import org.anudip.studentcare.data.local.FaqCatalog
+import org.anudip.studentcare.data.repository.StudentCareRepository
 import org.anudip.studentcare.util.MathCaptcha
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -55,5 +56,14 @@ class ValidationTest {
             assertFalse(challenge.matches(""))
         }
         assertEquals(setOf('+', '-', '*', '/'), seenOps)
+    }
+
+    @Test
+    fun spreadsheetSanitizerNeutralizesFormulaPrefixes() {
+        assertEquals("'=HYPERLINK(\"http://evil\")", StudentCareRepository.sanitizeForSpreadsheet("=HYPERLINK(\"http://evil\")"))
+        assertEquals("'+1+1", StudentCareRepository.sanitizeForSpreadsheet("+1+1"))
+        assertEquals("'-cmd", StudentCareRepository.sanitizeForSpreadsheet("-cmd"))
+        assertEquals("'@SUM(A1:A2)", StudentCareRepository.sanitizeForSpreadsheet("@SUM(A1:A2)"))
+        assertEquals("Priya Sharma", StudentCareRepository.sanitizeForSpreadsheet("  Priya Sharma\u0000  "))
     }
 }

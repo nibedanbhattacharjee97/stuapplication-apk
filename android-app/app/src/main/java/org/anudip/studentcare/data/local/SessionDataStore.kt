@@ -1,84 +1,134 @@
 package org.anudip.studentcare.data.local
 
 import android.content.Context
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.longPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.anudip.studentcare.data.model.StudentSession
 import org.anudip.studentcare.data.model.StudentType
+import java.io.File
 
-private val Context.studentSessionDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "anudip_student_session"
-)
-
+/**
+ * Stores student session state using Android Keystore-backed AES-256
+ * EncryptedSharedPreferences so tokens and PII are never persisted in plaintext.
+ */
 class SessionDataStore(private val context: Context) {
 
     private object Keys {
-        val TOKEN = stringPreferencesKey("auth_token")
-        val EXPIRES_AT = longPreferencesKey("expires_at_epoch_ms")
-        val STUDENT_TYPE = stringPreferencesKey("student_type")
-        val NAME = stringPreferencesKey("student_name")
-        val STUDENT_ID = stringPreferencesKey("student_id")
-        val MOBILE = stringPreferencesKey("mobile_number")
-        val PIN_CODE = stringPreferencesKey("pin_code")
-        val STATE = stringPreferencesKey("state")
-        val LANGUAGE = stringPreferencesKey("preferred_language")
+        const val TOKEN = "auth_token"
+        const val EXPIRES_AT = "expires_at_epoch_ms"
+        const val STUDENT_TYPE = "student_type"
+        const val NAME = "student_name"
+        const val STUDENT_ID = "student_id"
+        const val MOBILE = "mobile_number"
+        const val PIN_CODE = "pin_code"
+        const val STATE = "state"
+        const val LANGUAGE = "preferred_language"
     }
 
-    val sessionFlow: Flow<StudentSession?> = context.studentSessionDataStore.data.map { prefs ->
-        val token = prefs[Keys.TOKEN].orEmpty()
-        val expiresAt = prefs[Keys.EXPIRES_AT] ?: 0L
-        val typeRaw = prefs[Keys.STUDENT_TYPE]
-        val name = prefs[Keys.NAME].orEmpty()
+    private val encryptedPrefs: SharedPreferences by lazy {
+        purgeLegacyPlaintextDataStore()
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        EncryptedSharedPreferences.create(
+            context,
+            ENCRYPTED_PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
 
-        if (token.isBlank() || typeRaw.isNullOrBlank() || name.isBlank()) {
-            null
-        } else {
-            val studentType = runCatching { StudentType.valueOf(typeRaw) }
-                .getOrDefault(StudentType.EXISTING_STUDENT)
-            val session = StudentSession(
-                token = token,
-                expiresAtEpochMs = expiresAt,
-                studentType = studentType,
-                name = name,
-                studentId = prefs[Keys.STUDENT_ID].orEmpty(),
-                mobileNumber = prefs[Keys.MOBILE].orEmpty(),
-                pinCode = prefs[Keys.PIN_CODE].orEmpty(),
-                state = prefs[Keys.STATE].orEmpty(),
-                preferredLanguage = prefs[Keys.LANGUAGE] ?: "English"
-            )
-            if (session.isExpired()) null else session
+    private val _sessionFlow = MutableStateFlow<StudentSession?>(null)
+    val sessionFlow: Flow<StudentSession?> = _sessionFlow.asStateFlow()
+
+    init {
+        _sessionFlow.value = readSession()
+    }
+
+    private fun purgeLegacyPlaintextDataStore() {
+        runCatching {
+            val legacyFile = File(context.filesDir, "datastore/anudip_student_session.preferences_pb")
+            if (legacyFile.exists()) {
+                legacyFile.delete()
+            }
         }
     }
 
+    private fun readSession(): StudentSession? {
+        return runCatching {
+            val prefs = encryptedPrefs
+            val token = prefs.getString(Keys.TOKEN, "").orEmpty()
+            val expiresAt = prefs.getLong(Keys.EXPIRES_AT, 0L)
+            val typeRaw = prefs.getString(Keys.STUDENT_TYPE, null)
+            val name = prefs.getString(Keys.NAME, "").orEmpty()
+
+            if (token.isBlank() || typeRaw.isNullOrBlank() || name.isBlank()) {
+                null
+            } else {
+                val studentType = runCatching { StudentType.valueOf(typeRaw) }
+                    .getOrDefault(StudentType.EXISTING_STUDENT)
+                val session = StudentSession(
+                    token = token,
+                    expiresAtEpochMs = expiresAt,
+                    studentType = studentType,
+                    name = name,
+                    studentId = prefs.getString(Keys.STUDENT_ID, "").orEmpty(),
+                    mobileNumber = prefs.getString(Keys.MOBILE, "").orEmpty(),
+                    pinCode = prefs.getString(Keys.PIN_CODE, "").orEmpty(),
+                    state = prefs.getString(Keys.STATE, "").orEmpty(),
+                    preferredLanguage = prefs.getString(Keys.LANGUAGE, "English") ?: "English"
+                )
+                if (session.isExpired()) {
+                    prefs.edit().clear().apply()
+                    null
+                } else {
+                    session
+                }
+            }
+        }.getOrNull()
+    }
+
     suspend fun saveSession(session: StudentSession) {
-        context.studentSessionDataStore.edit { prefs ->
-            prefs[Keys.TOKEN] = session.token
-            prefs[Keys.EXPIRES_AT] = session.expiresAtEpochMs
-            prefs[Keys.STUDENT_TYPE] = session.studentType.name
-            prefs[Keys.NAME] = session.name
-            prefs[Keys.STUDENT_ID] = session.studentId
-            prefs[Keys.MOBILE] = session.mobileNumber
-            prefs[Keys.PIN_CODE] = session.pinCode
-            prefs[Keys.STATE] = session.state
-            prefs[Keys.LANGUAGE] = session.preferredLanguage
+        withContext(Dispatchers.IO) {
+            encryptedPrefs.edit()
+                .putString(Keys.TOKEN, session.token)
+                .putLong(Keys.EXPIRES_AT, session.expiresAtEpochMs)
+                .putString(Keys.STUDENT_TYPE, session.studentType.name)
+                .putString(Keys.NAME, session.name)
+                .putString(Keys.STUDENT_ID, session.studentId)
+                .putString(Keys.MOBILE, session.mobileNumber)
+                .putString(Keys.PIN_CODE, session.pinCode)
+                .putString(Keys.STATE, session.state)
+                .putString(Keys.LANGUAGE, session.preferredLanguage)
+                .apply()
+            _sessionFlow.value = session
         }
     }
 
     suspend fun updatePreferredLanguage(language: String) {
-        context.studentSessionDataStore.edit { prefs ->
-            prefs[Keys.LANGUAGE] = language
+        withContext(Dispatchers.IO) {
+            encryptedPrefs.edit()
+                .putString(Keys.LANGUAGE, language)
+                .apply()
+            _sessionFlow.value = readSession()
         }
     }
 
     suspend fun clearSession() {
-        context.studentSessionDataStore.edit { prefs ->
-            prefs.clear()
+        withContext(Dispatchers.IO) {
+            encryptedPrefs.edit().clear().apply()
+            _sessionFlow.value = null
         }
+    }
+
+    companion object {
+        private const val ENCRYPTED_PREFS_NAME = "anudip_student_session_encrypted"
     }
 }

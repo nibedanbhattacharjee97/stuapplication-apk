@@ -53,10 +53,10 @@ class StudentCareRepository(
         pinCode: String,
         state: String
     ): RepoResult<StudentSession> {
-        val cleanName = name.trim()
+        val cleanName = sanitizeForSpreadsheet(name)
         val cleanMobile = mobileNumber.trim()
         val cleanPin = pinCode.trim()
-        val cleanState = state.trim()
+        val cleanState = sanitizeForSpreadsheet(state)
 
         val primary = safeCall(
             call = { service ->
@@ -123,7 +123,7 @@ class StudentCareRepository(
         mobileNumber: String?,
         studentId: String
     ): RepoResult<StudentSession> {
-        val cleanName = name.trim()
+        val cleanName = sanitizeForSpreadsheet(name)
         val cleanMobile = mobileNumber?.trim()?.takeIf { it.isNotEmpty() }
         val cleanStudentId = studentId.trim().uppercase()
 
@@ -256,8 +256,11 @@ class StudentCareRepository(
         studentName: String? = null,
         studentId: String? = null
     ): RepoResult<SupportTicketResponse> {
-        val cleanSubject = subject.trim()
-        val cleanMessage = message.trim()
+        val cleanSubject = sanitizeForSpreadsheet(subject)
+        val cleanMessage = sanitizeForSpreadsheet(message)
+        if (attachmentBase64 != null && attachmentBase64.length > MAX_ATTACHMENT_BASE64_CHARS) {
+            return RepoResult.Error("Attached image is too large. Please choose a smaller image.")
+        }
 
         val primary = safeCall(
             call = { service ->
@@ -282,7 +285,7 @@ class StudentCareRepository(
         val payload = buildMap<String, Any?> {
             put("eventType", "SUPPORT_TICKET")
             put("ticketId", ticketId)
-            if (!studentName.isNullOrBlank()) put("studentName", studentName.trim())
+            if (!studentName.isNullOrBlank()) put("studentName", sanitizeForSpreadsheet(studentName))
             if (!studentId.isNullOrBlank()) put("studentId", studentId.trim().uppercase())
             put("subject", cleanSubject)
             put("message", cleanMessage)
@@ -427,7 +430,9 @@ class StudentCareRepository(
     private suspend fun postToGoogleSheetsWebhook(payload: Map<String, Any?>): Boolean =
         withContext(Dispatchers.IO) {
             val url = BuildConfig.GOOGLE_SHEETS_WEBHOOK_URL.trim()
-            if (url.isBlank()) return@withContext false
+            if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) {
+                return@withContext false
+            }
             runCatching {
                 val enrichedPayload = if (BuildConfig.GOOGLE_SHEETS_WEBHOOK_SECRET.isNotBlank()) {
                     payload + ("secret" to BuildConfig.GOOGLE_SHEETS_WEBHOOK_SECRET.trim())
@@ -512,6 +517,20 @@ class StudentCareRepository(
     companion object {
         private const val SESSION_TTL_MS = 24L * 60L * 60L * 1000L
         private const val BACKEND_UNREACHABLE_PREFIX = "[BACKEND_UNAVAILABLE]"
+        private const val MAX_ATTACHMENT_BASE64_CHARS = 2_800_000
+
+        /**
+         * Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR)
+         * and strips control characters before forwarding text to Google Sheets.
+         */
+        fun sanitizeForSpreadsheet(raw: String): String {
+            val cleaned = raw.replace(Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]"), "").trim()
+            if (cleaned.isEmpty()) return ""
+            return when (cleaned.first()) {
+                '=', '+', '-', '@', '\t', '\r' -> "'$cleaned"
+                else -> cleaned
+            }
+        }
 
         private val LANGUAGE_CODES = mapOf(
             "English" to "en",

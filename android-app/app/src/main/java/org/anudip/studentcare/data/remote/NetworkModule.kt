@@ -13,10 +13,24 @@ class BackendProxyBlockedException(message: String) : IOException(message)
 
 object NetworkModule {
 
+    private val httpsOnlyInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (!request.url.isHttps) {
+            throw IOException("Blocked insecure non-HTTPS request.")
+        }
+        val response = chain.proceed(request)
+        if (!response.request.url.isHttps) {
+            response.close()
+            throw IOException("Blocked insecure redirect to non-HTTPS URL.")
+        }
+        response
+    }
+
     val publicHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .addInterceptor(httpsOnlyInterceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -25,12 +39,15 @@ object NetworkModule {
 
     fun createApiService(tokenProvider: () -> String?): AnudipApiService? {
         val rawBaseUrl = BuildConfig.API_BASE_URL.trim()
-        if (rawBaseUrl.isBlank()) {
+        if (rawBaseUrl.isBlank() || !rawBaseUrl.startsWith("https://", ignoreCase = true)) {
             return null
         }
 
         val authAndJsonGuardInterceptor = Interceptor { chain ->
             val original = chain.request()
+            if (!original.url.isHttps) {
+                throw IOException("Blocked insecure non-HTTPS API request.")
+            }
             val token = tokenProvider()
             val requestBuilder = original.newBuilder()
                 .header("Accept", "application/json")

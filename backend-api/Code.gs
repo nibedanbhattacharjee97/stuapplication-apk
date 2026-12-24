@@ -24,40 +24,18 @@ var CONFIG = {
 };
 
 /**
- * Health check and read-only lookup endpoint.
- * Examples:
- *   GET ?action=health
- *   GET ?action=lookup&studentId=AF05319302&secret=...
+ * Health check endpoint (non-sensitive status only).
+ * Student lookup endpoints are intentionally disabled to prevent PII enumeration.
  */
 function doGet(e) {
   try {
     var params = (e && e.parameter) ? e.parameter : {};
-    var authError = verifyWebhookSecret_(params.secret || '');
-    if (authError) return jsonResponse_(authError, 401);
-
     var action = String(params.action || 'health').toLowerCase();
     if (action === 'health') {
       return jsonResponse_({
         ok: true,
         service: 'anudip-student-care-apps-script',
-        spreadsheets: {
-          responceTable: CONFIG.EXISTING_STUDENT_SPREADSHEET_ID,
-          newUserTable: CONFIG.NEW_STUDENT_SPREADSHEET_ID
-        },
         timestamp: new Date().toISOString()
-      });
-    }
-
-    if (action === 'lookup') {
-      var studentId = String(params.studentId || '').trim().toUpperCase();
-      if (!studentId) {
-        return jsonResponse_({ ok: false, error: 'Missing studentId parameter' }, 400);
-      }
-      var found = findExistingStudentById_(studentId);
-      return jsonResponse_({
-        ok: true,
-        found: Boolean(found),
-        student: found
       });
     }
 
@@ -71,12 +49,11 @@ function doGet(e) {
 }
 
 /**
- * Primary webhook receiver for server.ts POST requests.
+ * Primary webhook receiver for POST requests.
  * Expected eventType values:
  *   - NEW_STUDENT
  *   - EXISTING_STUDENT
  *   - SUPPORT_TICKET
- *   - LOOKUP_STUDENT (read-only)
  */
 function doPost(e) {
   var lock = LockService.getScriptLock();
@@ -85,6 +62,10 @@ function doPost(e) {
 
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResponse_({ ok: false, error: 'Empty request body' }, 400);
+    }
+
+    if (e.postData.contents.length > 65536) {
+      return jsonResponse_({ ok: false, error: 'Payload too large' }, 413);
     }
 
     var payload = JSON.parse(e.postData.contents);
@@ -108,12 +89,6 @@ function doPost(e) {
       return jsonResponse_(handleSupportTicket_(payload));
     }
 
-    if (eventType === 'LOOKUP_STUDENT') {
-      var sid = String(payload.studentId || '').trim().toUpperCase();
-      var record = sid ? findExistingStudentById_(sid) : null;
-      return jsonResponse_({ ok: true, found: Boolean(record), student: record });
-    }
-
     return jsonResponse_({ ok: false, error: 'Unknown eventType: ' + eventType }, 400);
   } catch (err) {
     return jsonResponse_({
@@ -133,14 +108,20 @@ function doPost(e) {
  * Deduplicates by Mobile Number (never modifies existing rows).
  */
 function handleNewStudent_(payload) {
-  var name = String(payload.name || '').trim();
+  var name = sanitizeForSheetCell_(payload.name || '', 120);
   var mobileNumber = normalizeDigits_(payload.mobileNumber || '');
   var pinCode = normalizeDigits_(payload.pinCode || '');
-  var state = String(payload.state || '').trim();
-  var timestamp = String(payload.timestamp || new Date().toISOString());
+  var state = sanitizeForSheetCell_(payload.state || '', 80);
+  var timestamp = sanitizeForSheetCell_(payload.timestamp || new Date().toISOString(), 40);
 
   if (!name || !mobileNumber || !pinCode || !state) {
     return { ok: false, error: 'Missing required NEW_STUDENT fields' };
+  }
+  if (!/^[6-9]\d{9}$/.test(mobileNumber)) {
+    return { ok: false, error: 'Invalid 10-digit Indian mobile number' };
+  }
+  if (!/^\d{6}$/.test(pinCode)) {
+    return { ok: false, error: 'Invalid 6-digit Pin Code' };
   }
 
   var sheet = getTargetSheet_(
@@ -204,13 +185,19 @@ function handleNewStudent_(payload) {
  * Deduplicates by Student ID (never modifies existing student records).
  */
 function handleExistingStudent_(payload) {
-  var name = String(payload.name || '').trim();
+  var name = sanitizeForSheetCell_(payload.name || '', 120);
   var mobileNumber = normalizeDigits_(payload.mobileNumber || '');
   var studentId = String(payload.studentId || '').trim().toUpperCase();
-  var timestamp = String(payload.timestamp || new Date().toISOString());
+  var timestamp = sanitizeForSheetCell_(payload.timestamp || new Date().toISOString(), 40);
 
   if (!name || !studentId) {
     return { ok: false, error: 'Missing required EXISTING_STUDENT fields' };
+  }
+  if (!/^AF0[A-Z0-9]{2,17}$/.test(studentId)) {
+    return { ok: false, error: 'Invalid Student ID format' };
+  }
+  if (mobileNumber && !/^[6-9]\d{9}$/.test(mobileNumber)) {
+    return { ok: false, error: 'Invalid 10-digit Indian mobile number' };
   }
 
   var sheet = getTargetSheet_(
@@ -271,13 +258,13 @@ function handleExistingStudent_(payload) {
  * leaving existing student response tabs untouched.
  */
 function handleSupportTicket_(payload) {
-  var ticketId = String(payload.ticketId || '').trim();
-  var studentName = String(payload.studentName || '').trim();
-  var studentId = payload.studentId ? String(payload.studentId).trim().toUpperCase() : '';
-  var subject = String(payload.subject || '').trim();
-  var message = String(payload.message || '').trim();
+  var ticketId = sanitizeForSheetCell_(payload.ticketId || '', 40);
+  var studentName = sanitizeForSheetCell_(payload.studentName || '', 120);
+  var studentId = payload.studentId ? String(payload.studentId).trim().toUpperCase().slice(0, 20) : '';
+  var subject = sanitizeForSheetCell_(payload.subject || '', 200);
+  var message = sanitizeForSheetCell_(payload.message || '', 2000);
   var hasAttachment = Boolean(payload.hasAttachment);
-  var timestamp = String(payload.timestamp || new Date().toISOString());
+  var timestamp = sanitizeForSheetCell_(payload.timestamp || new Date().toISOString(), 40);
 
   if (!ticketId || !subject || !message) {
     return { ok: false, error: 'Missing required SUPPORT_TICKET fields' };
@@ -443,14 +430,40 @@ function buildRowFromHeaders_(headers, data) {
   });
 }
 
+function sanitizeForSheetCell_(val, maxLen) {
+  var str = String(val || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+  if (maxLen && str.length > maxLen) {
+    str = str.slice(0, maxLen);
+  }
+  if (!str) return '';
+  var first = str.charAt(0);
+  if (first === '=' || first === '+' || first === '-' || first === '@' || first === '\t' || first === '\r') {
+    return "'" + str;
+  }
+  return str;
+}
+
 function normalizeDigits_(val) {
   return String(val || '').replace(/\D/g, '');
+}
+
+function constantTimeEquals_(a, b) {
+  var strA = String(a || '');
+  var strB = String(b || '');
+  var maxLen = Math.max(strA.length, strB.length);
+  var diff = strA.length ^ strB.length;
+  for (var i = 0; i < maxLen; i++) {
+    var ca = i < strA.length ? strA.charCodeAt(i) : 0;
+    var cb = i < strB.length ? strB.charCodeAt(i) : 0;
+    diff |= (ca ^ cb);
+  }
+  return diff === 0;
 }
 
 function verifyWebhookSecret_(providedSecret) {
   var expected = PropertiesService.getScriptProperties().getProperty('WEBHOOK_SECRET');
   if (!expected) return null; // Not set yet -> allow until configured
-  if (String(providedSecret || '') !== String(expected)) {
+  if (!constantTimeEquals_(providedSecret, expected)) {
     return { ok: false, error: 'Unauthorized webhook secret' };
   }
   return null;
