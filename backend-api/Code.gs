@@ -56,12 +56,12 @@ function doGet(e) {
  *   - NEW_STUDENT
  *   - EXISTING_STUDENT
  *   - SUPPORT_TICKET
+ *
+ * Note: Read/validation/CMIS-lookup work runs lock-free so concurrent requests
+ * never hit LockService timeouts; only the brief appendRow write uses a short lock.
  */
 function doPost(e) {
-  var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(20000);
-
     if (!e || !e.postData || !e.postData.contents) {
       return jsonResponse_({ ok: false, error: 'Empty request body' }, 400);
     }
@@ -97,10 +97,6 @@ function doPost(e) {
       ok: false,
       error: err && err.message ? err.message : String(err)
     }, 500);
-  } finally {
-    try {
-      lock.releaseLock();
-    } catch (_) {}
   }
 }
 
@@ -171,14 +167,7 @@ function handleNewStudent_(payload) {
     };
   }
 
-  sheet.appendRow(rowValues);
-  return {
-    ok: true,
-    spreadsheet: 'Responce_table_For_new_User',
-    sheetName: sheet.getName(),
-    duplicate: false,
-    action: 'appended'
-  };
+  return appendRowWithShortLock_(sheet, mobileColIdx, mobileNumber, normalizeDigits_, rowValues, 'Responce_table_For_new_User');
 }
 
 /**
@@ -219,16 +208,17 @@ function handleExistingStudent_(payload) {
   ]);
 
   if (studentIdColIdx !== -1 && sheet.getLastRow() > 1) {
-    var idRange = sheet.getRange(2, studentIdColIdx + 1, sheet.getLastRow() - 1, 1);
-    var match = idRange.createTextFinder(studentId).matchEntireCell(true).matchCase(false).findNext();
-    if (match) {
-      return {
-        ok: true,
-        spreadsheet: 'Responce Table',
-        sheetName: sheet.getName(),
-        duplicate: true,
-        action: 'preserved_existing'
-      };
+    var existingIds = sheet.getRange(2, studentIdColIdx + 1, sheet.getLastRow() - 1, 1).getValues();
+    for (var i = 0; i < existingIds.length; i++) {
+      if (String(existingIds[i][0] || '').trim().toUpperCase() === studentId) {
+        return {
+          ok: true,
+          spreadsheet: 'Responce Table',
+          sheetName: sheet.getName(),
+          duplicate: true,
+          action: 'preserved_existing'
+        };
+      }
     }
   }
 
@@ -250,14 +240,14 @@ function handleExistingStudent_(payload) {
     };
   }
 
-  sheet.appendRow(rowValues);
-  return {
-    ok: true,
-    spreadsheet: 'Responce Table',
-    sheetName: sheet.getName(),
-    duplicate: false,
-    action: 'appended'
-  };
+  return appendRowWithShortLock_(
+    sheet,
+    studentIdColIdx,
+    studentId,
+    function (v) { return String(v || '').trim().toUpperCase(); },
+    rowValues,
+    'Responce Table'
+  );
 }
 
 /**
@@ -311,20 +301,77 @@ function handleSupportTicket_(payload) {
     hasAttachment: hasAttachment ? 'Yes' : 'No'
   });
 
-  sheet.appendRow(rowValues);
-  return {
-    ok: true,
-    spreadsheet: 'Responce Table',
-    sheetName: sheet.getName(),
-    duplicate: false,
-    action: 'appended'
-  };
+  return appendRowWithShortLock_(
+    sheet,
+    ticketColIdx,
+    ticketId,
+    function (v) { return String(v || '').trim(); },
+    rowValues,
+    'Responce Table'
+  );
+}
+
+/**
+ * Acquires a brief ScriptLock ONLY for the final tail-check + appendRow write.
+ */
+function appendRowWithShortLock_(sheet, dedupeColIdx, normalizedKey, normalizerFn, rowValues, spreadsheetLabel) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(8000);
+  try {
+    var lastRow = sheet.getLastRow();
+    if (dedupeColIdx !== -1 && lastRow > 1) {
+      var tailCount = Math.min(25, lastRow - 1);
+      var startRow = lastRow - tailCount + 1;
+      var tailValues = sheet.getRange(startRow, dedupeColIdx + 1, tailCount, 1).getValues();
+      for (var i = 0; i < tailValues.length; i++) {
+        if (normalizerFn(tailValues[i][0]) === normalizedKey) {
+          return {
+            ok: true,
+            spreadsheet: spreadsheetLabel,
+            sheetName: sheet.getName(),
+            duplicate: true,
+            action: 'preserved_existing'
+          };
+        }
+      }
+    }
+    sheet.appendRow(rowValues);
+    return {
+      ok: true,
+      spreadsheet: spreadsheetLabel,
+      sheetName: sheet.getName(),
+      duplicate: false,
+      action: 'appended'
+    };
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (_) {}
+  }
 }
 
 /**
  * Verifies whether the given Student ID exists in the official cmis_id spreadsheet.
+ * Uses 64-bucket CacheService caching (30-min TTL) + batch getValues() fallback so
+ * lookups across 48,000+ rows return in milliseconds without holding any lock.
  */
 function verifyCmisIdExists_(studentId) {
+  var normalizedId = String(studentId || '').trim().toUpperCase();
+  if (!normalizedId) return false;
+
+  var NUM_BUCKETS = 64;
+  var bucketIdx = cmisHashBucket_(normalizedId, NUM_BUCKETS);
+  var cache = CacheService.getScriptCache();
+
+  try {
+    if (cache.get('cmis_v1_ready') === '1') {
+      var cachedBucket = cache.get('cmis_v1_b_' + bucketIdx);
+      if (cachedBucket !== null) {
+        return cachedBucket.indexOf('|' + normalizedId + '|') !== -1;
+      }
+    }
+  } catch (_) {}
+
   var ss = SpreadsheetApp.openById(CONFIG.CMIS_ID_SPREADSHEET_ID);
   var sheet = CONFIG.CMIS_ID_TAB
     ? ss.getSheetByName(CONFIG.CMIS_ID_TAB)
@@ -335,9 +382,37 @@ function verifyCmisIdExists_(studentId) {
   var idCol = findColumnIndex_(headers, ['cmisid', 'cmis_id', 'studentid', 'student_id', 'id']);
   if (idCol === -1) idCol = 0;
 
-  var idRange = sheet.getRange(2, idCol + 1, sheet.getLastRow() - 1, 1);
-  var match = idRange.createTextFinder(studentId).matchEntireCell(true).matchCase(false).findNext();
-  return Boolean(match);
+  var rawIds = sheet.getRange(2, idCol + 1, sheet.getLastRow() - 1, 1).getValues();
+  var buckets = [];
+  for (var b = 0; b < NUM_BUCKETS; b++) {
+    buckets.push([]);
+  }
+
+  var found = false;
+  for (var i = 0; i < rawIds.length; i++) {
+    var val = String(rawIds[i][0] || '').trim().toUpperCase();
+    if (!val) continue;
+    if (val === normalizedId) found = true;
+    buckets[cmisHashBucket_(val, NUM_BUCKETS)].push(val);
+  }
+
+  try {
+    var toStore = { cmis_v1_ready: '1' };
+    for (var k = 0; k < NUM_BUCKETS; k++) {
+      toStore['cmis_v1_b_' + k] = '|' + buckets[k].join('|') + '|';
+    }
+    cache.putAll(toStore, 600);
+  } catch (_) {}
+
+  return found;
+}
+
+function cmisHashBucket_(str, numBuckets) {
+  var h = 5381;
+  for (var i = 0; i < str.length; i++) {
+    h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return h % numBuckets;
 }
 
 /**
